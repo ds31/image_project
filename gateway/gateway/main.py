@@ -1,6 +1,6 @@
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
@@ -8,8 +8,9 @@ from .auth import KeyStore, require_admin, require_key
 from .db import open_db
 from .files import FileStore, FileTooLarge
 from .settings import Settings
+from .upload import MultipartFile
 
-CHUNK = 1024 * 1024
+OVERHEAD = 64 * 1024  # multipart framing allowance over the file cap
 
 
 class KeyCreate(BaseModel):
@@ -62,16 +63,18 @@ def create_app(settings: Settings) -> FastAPI:
         await app.state.keys.revoke(key_id)
         return Response(status_code=204)
 
-    async def _chunks(f: UploadFile):
-        while chunk := await f.read(CHUNK):
-            yield chunk
-
     @app.post("/v1/files", status_code=201)
-    async def upload(file: UploadFile, key_id: str = Depends(require_key)):
+    async def upload(request: Request, key_id: str = Depends(require_key)):
+        # Auth ran above; the body has not been read yet.
+        limit = settings.max_upload_mb * 1024 * 1024
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > limit + OVERHEAD:
+            raise HTTPException(413, "file too large")
+        mp = MultipartFile(request)
+        await mp.start()
         try:
             rec = await app.state.files.save(
-                key_id, file.filename or "", file.content_type or "application/octet-stream",
-                _chunks(file),
+                key_id, "", mp.content_type, mp.data()
             )
         except FileTooLarge:
             raise HTTPException(413, "file too large")
@@ -82,7 +85,14 @@ def create_app(settings: Settings) -> FastAPI:
         rec = await app.state.files.get(file_id, key_id)
         if rec is None or not rec.path.exists():
             raise HTTPException(404, "file not found")
-        return FileResponse(rec.path, media_type=rec.content_type)
+        return FileResponse(
+            rec.path,
+            media_type=rec.content_type,
+            headers={
+                "X-Content-Type-Options": "nosniff",
+                "Content-Disposition": "attachment",
+            },
+        )
 
     @app.delete("/v1/files/{file_id}", status_code=204)
     async def delete_file(file_id: str, key_id: str = Depends(require_key)):

@@ -72,12 +72,12 @@ class FileStore:
                     if size > self.max_bytes:
                         raise FileTooLarge
                     f.write(chunk)
+            return await self._insert(
+                FileRec(file_id, key_id, path, content_type, size, kind, time.time())
+            )
         except BaseException:
             path.unlink(missing_ok=True)
             raise
-        return await self._insert(
-            FileRec(file_id, key_id, path, content_type, size, kind, time.time())
-        )
 
     async def register(
         self, key_id: str, path: Path, content_type: str, kind: Kind

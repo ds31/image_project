@@ -46,3 +46,9 @@ def test_worker_urls_default():
     s = Settings(admin_key="a" * 32)
     assert s.worker_urls["llm"] == "http://llm:8000"
     assert set(s.worker_urls) == {"llm", "image", "video", "tts"}
+
+
+def test_compose_profiles_from_env(monkeypatch):
+    monkeypatch.setenv("COMPOSE_PROFILES", "llm,tts")
+    monkeypatch.setenv("ADMIN_KEY", "a" * 32)
+    assert Settings().compose_profiles == "llm,tts"

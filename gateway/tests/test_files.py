@@ -36,3 +36,50 @@ async def test_upload_and_download_roundtrip(client, admin, tmp_path, bearer):
     assert (await client.delete(f"/v1/files/{rec['id']}", headers=admin)).status_code == 204
     assert not (tmp_path / "files" / rec["id"]).exists()
     assert (await client.get(f"/v1/files/{rec['id']}", headers=admin)).status_code == 404
+
+
+async def test_unauthenticated_upload_401_nothing_written(client, tmp_path):
+    r = await client.post("/v1/files", files={"file": ("a.txt", b"x" * 1000, "text/plain")})
+    assert r.status_code == 401
+    assert list((tmp_path / "files").iterdir()) == []
+
+
+async def test_content_length_over_cap_413_without_reading_body(small_client, admin):
+    async def body():
+        raise AssertionError("body must not be read")
+        yield b""
+
+    r = await small_client.post(
+        "/v1/files",
+        content=body(),
+        headers={**admin, "Content-Type": "multipart/form-data; boundary=x",
+                 "Content-Length": str(2 * 1024 * 1024)},
+    )
+    assert r.status_code == 413
+
+
+async def test_download_headers_hardened(client, admin):
+    r = await client.post("/v1/files", files={"file": ("a.html", b"<b>", "text/html")}, headers=admin)
+    g = await client.get(f"/v1/files/{r.json()['id']}", headers=admin)
+    assert g.headers["x-content-type-options"] == "nosniff"
+    assert g.headers["content-disposition"].startswith("attachment")
+
+
+async def test_non_multipart_400(client, admin):
+    r = await client.post("/v1/files", content=b"raw", headers=admin)
+    assert r.status_code == 400
+
+
+async def test_streaming_cap_413_without_content_length(small_client, admin, tmp_path):
+    async def body():
+        yield b'--b\r\nContent-Disposition: form-data; name="file"; filename="a"\r\n\r\n'
+        for _ in range(3):
+            yield b"x" * (512 * 1024)
+        yield b"\r\n--b--\r\n"
+
+    r = await small_client.post(
+        "/v1/files", content=body(),
+        headers={**admin, "Content-Type": "multipart/form-data; boundary=b"},
+    )
+    assert r.status_code == 413
+    assert list((tmp_path / "files").iterdir()) == []
