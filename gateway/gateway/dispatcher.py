@@ -8,7 +8,9 @@ import httpx
 from .arbiter import GpuArbiter
 from .files import FileStore
 from .jobs import ACTIVE, Job, JobStore
+from .logs import log_event
 from .registry import Registry
+from .voices import SPEECH_APP, VOICE_PREFIX, VoiceStore
 
 TERMINAL = ("done", "failed", "cancelled")
 
@@ -28,7 +30,8 @@ class InputMissing(Exception):
 class Dispatcher:
     def __init__(self, store: JobStore, files: FileStore, registry: Registry,
                  arbiter: GpuArbiter, worker_http: httpx.AsyncClient, *,
-                 poll_s: float = 1.0):
+                 poll_s: float = 1.0, voices: VoiceStore | None = None):
+        self.voices = voices
         self.store = store
         self.files = files
         self.registry = registry
@@ -40,6 +43,8 @@ class Dispatcher:
         self._cancelling: set[str] = set()  # user asked to cancel
 
     def submit(self, job: Job) -> None:
+        log_event("job_submitted", job_id=job.id, app=job.app, key_id=job.key_id,
+                  status="queued")
         task = asyncio.create_task(self._run(job))
         self._tasks[job.id] = task
         task.add_done_callback(lambda _t: self._forget(job.id))
@@ -67,6 +72,12 @@ class Dispatcher:
         if task is not None:
             task.cancel()
         await self.store.update(job_id, status="cancelled", finished_at=time.time())
+        self._log_end(job, "cancelled")
+
+    def _log_end(self, job: Job, status: str, error_type: str | None = None) -> None:
+        log_event(f"job_{status}", job_id=job.id, app=job.app, key_id=job.key_id,
+                  status=status, error_type=error_type,
+                  duration_ms=round((time.time() - job.created_at) * 1000))
 
     async def recover(self) -> None:
         """On start: jobs that were running are lost, queued ones are resubmitted."""
@@ -92,6 +103,8 @@ class Dispatcher:
                 # From here cancel() goes through the worker instead of task.cancel().
                 self._on_worker.add(job.id)
                 await self.store.update(job.id, status="running", started_at=time.time())
+                log_event("job_started", job_id=job.id, app=job.app, key_id=job.key_id,
+                          status="running")
                 st = await self._execute(job)
             await self._finish(job, st)
         except asyncio.CancelledError:
@@ -103,16 +116,28 @@ class Dispatcher:
                 job.id, status="failed", error_type=type(e).__name__,
                 error=str(e) or type(e).__name__, finished_at=time.time(),
             )
+            self._log_end(job, "failed", type(e).__name__)
 
     async def run_request(self, job: Job) -> dict:
         """Body of the worker's POST /run."""
         inputs = []
+        params = job.params
         for fid in job.input_file_ids:
             rec = await self.files.get(fid, job.key_id)
             if rec is None or not rec.path.exists():
                 raise InputMissing(f"input file is gone: {fid}")
             inputs.append(str(rec.path))
-        return {"job_id": job.id, "app": job.app, "params": job.params, "inputs": inputs}
+        voice_id = params.get("voice")
+        if (job.app == SPEECH_APP and isinstance(voice_id, str)
+                and voice_id.startswith(VOICE_PREFIX)):
+            # A saved voice: its sample goes to the worker as an input.
+            voice = await self.voices.get(voice_id) if self.voices else None
+            rec = await self.files.get(voice.file_id, voice.key_id) if voice else None
+            if rec is None or not rec.path.exists():
+                raise InputMissing("voice is gone")
+            inputs.append(str(rec.path))
+            params = {**params, "ref_text": voice.ref_text}
+        return {"job_id": job.id, "app": job.app, "params": params, "inputs": inputs}
 
     async def _execute(self, job: Job) -> dict:
         url = self.registry.urls[job.service]
@@ -154,11 +179,14 @@ class Dispatcher:
                 ids.append(rec.id)
             await self.store.update(job.id, status="done", progress=1.0,
                                     output_file_ids=ids, finished_at=now)
+            self._log_end(job, "done")
         elif st["status"] == "failed":
             await self.store.update(job.id, status="failed", error_type=st["error_type"],
                                     error=st["error"], finished_at=now)
+            self._log_end(job, "failed", st["error_type"])
         else:
             await self.store.update(job.id, status="cancelled", finished_at=now)
+            self._log_end(job, "cancelled")
 
     async def _cancel_on_worker(self, job: Job) -> None:
         try:

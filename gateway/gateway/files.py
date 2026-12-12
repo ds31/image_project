@@ -105,3 +105,7 @@ class FileStore:
             Path(row["path"]).unlink(missing_ok=True)
         await self.db.execute("DELETE FROM files WHERE id=?", (file_id,))
         await self.db.commit()
+
+    async def set_kind(self, file_id: str, kind: Kind) -> None:
+        await self.db.execute("UPDATE files SET kind=? WHERE id=?", (kind, file_id))
+        await self.db.commit()

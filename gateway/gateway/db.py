@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS voices (
     key_id TEXT NOT NULL,
     name TEXT NOT NULL,
     file_id TEXT NOT NULL,
-    transcript TEXT,
+    ref_text TEXT NOT NULL DEFAULT '',
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS files_created ON files (created_at);

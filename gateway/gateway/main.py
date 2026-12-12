@@ -1,3 +1,4 @@
+import asyncio
 import json
 import shutil
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -15,7 +16,10 @@ from .controls import make_controls
 from .db import open_db
 from .dispatcher import Dispatcher
 from .files import FileStore, FileTooLarge
+from . import llm_proxy, voices
 from .jobs import ACTIVE, Job, JobStore
+from .logs import install_safe_logging
+from .retention import purge_loop
 from .registry import AppNotEnabled, Registry, enabled_services
 from .settings import Settings
 from .upload import MultipartFile
@@ -70,11 +74,13 @@ def create_app(
                 db, settings.data_dir, settings.max_upload_mb * 1024 * 1024
             )
             app.state.jobs = JobStore(db)
+            app.state.voices = voices.VoiceStore(db)
 
             http = worker_http
             if http is None:
                 http = httpx.AsyncClient(timeout=WORKER_TIMEOUT_S)
                 stack.push_async_callback(http.aclose)
+            app.state.http = http
             services = enabled_services(settings)
             ctl = controls if controls is not None else make_controls(
                 services, settings.worker_urls, http
@@ -87,15 +93,27 @@ def create_app(
             await app.state.arbiter.start()
             dispatcher = Dispatcher(
                 app.state.jobs, app.state.files, registry, app.state.arbiter, http,
-                poll_s=poll_s,
+                poll_s=poll_s, voices=app.state.voices,
             )
             app.state.dispatcher = dispatcher
             stack.push_async_callback(dispatcher.close)
             await dispatcher.recover()
+            purger = asyncio.create_task(purge_loop(
+                app.state.jobs, app.state.files, settings.retention_hours
+            ))
+
+            async def stop_purger():
+                purger.cancel()
+                await asyncio.gather(purger, return_exceptions=True)
+
+            stack.push_async_callback(stop_purger)
             yield
 
+    install_safe_logging()
     app = FastAPI(title="gateway", lifespan=lifespan)
     app.state.settings = settings
+    app.include_router(llm_proxy.router)
+    app.include_router(voices.router)
 
     @app.get("/healthz")
     async def healthz():
@@ -188,6 +206,12 @@ def create_app(
         if error is not None:
             where = "/".join(str(p) for p in error.absolute_path) or "body"
             raise HTTPException(422, f"{where}: {error.message}")
+
+        voice_id = body.get("voice")
+        if (app_name == voices.SPEECH_APP and isinstance(voice_id, str)
+                and voice_id.startswith(voices.VOICE_PREFIX)
+                and await app.state.voices.get(voice_id) is None):
+            raise HTTPException(404, f"voice not found: {voice_id}")
 
         recs = []
         for fid in file_ids:

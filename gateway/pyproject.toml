@@ -12,6 +12,7 @@ dependencies = [
     "pydantic-settings",
     "python-multipart",
     "pyyaml>=6.0.4",
+    "soundfile>=0.14.0",
     "uvicorn",
 ]
 
