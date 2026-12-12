@@ -55,3 +55,20 @@ async def new_key(client, admin):
         return r.json()
 
     return _new
+
+
+@pytest.fixture
+def profile_yaml(tmp_path):
+    """Write a hardware-profile file; services: {name: (gpu, resident)}."""
+
+    def _write(services: dict[str, tuple[int, bool]], name: str = "test"):
+        lines = ["profiles:", f"  {name}:"]
+        for svc, (gpu, resident) in services.items():
+            lines.append(
+                f"    {svc}: {{model: m-{svc}, gpu: {gpu}, resident: {str(resident).lower()}}}"
+            )
+        path = tmp_path / "profiles.yaml"
+        path.write_text("\n".join(lines) + "\n")
+        return path
+
+    return _write

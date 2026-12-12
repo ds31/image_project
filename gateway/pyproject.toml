@@ -7,9 +7,11 @@ dependencies = [
     "fastapi",
     "genworker",
     "httpx",
+    "jsonschema>=4.26.0",
     "pydantic>=2",
     "pydantic-settings",
     "python-multipart",
+    "pyyaml>=6.0.4",
     "uvicorn",
 ]
 

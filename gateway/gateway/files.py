@@ -1,8 +1,9 @@
+import json
 import os
 import secrets
 import time
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -24,12 +25,13 @@ class FileRec:
     size: int
     kind: Kind
     created_at: float
+    meta: dict = field(default_factory=dict)
 
 
 def _rec(r: aiosqlite.Row) -> FileRec:
     return FileRec(
         r["id"], r["key_id"], Path(r["path"]), r["content_type"],
-        r["size"], r["kind"], r["created_at"],
+        r["size"], r["kind"], r["created_at"], json.loads(r["meta"]),
     )
 
 
@@ -46,10 +48,10 @@ class FileStore:
 
     async def _insert(self, rec: FileRec) -> FileRec:
         await self.db.execute(
-            "INSERT INTO files (id, key_id, path, content_type, size, kind, created_at)"
-            " VALUES (?,?,?,?,?,?,?)",
+            "INSERT INTO files (id, key_id, path, content_type, size, kind, meta,"
+            " created_at) VALUES (?,?,?,?,?,?,?,?)",
             (rec.id, rec.key_id, str(rec.path), rec.content_type, rec.size,
-             rec.kind, rec.created_at),
+             rec.kind, json.dumps(rec.meta), rec.created_at),
         )
         await self.db.commit()
         return rec
@@ -80,12 +82,13 @@ class FileStore:
             raise
 
     async def register(
-        self, key_id: str, path: Path, content_type: str, kind: Kind
+        self, key_id: str, path: Path, content_type: str, kind: Kind,
+        meta: dict | None = None,
     ) -> FileRec:
         path = Path(path)
         return await self._insert(
             FileRec(self._new_id(), key_id, path, content_type,
-                    os.stat(path).st_size, kind, time.time())
+                    os.stat(path).st_size, kind, time.time(), meta or {})
         )
 
     async def get(self, file_id: str, key_id: str) -> FileRec | None:

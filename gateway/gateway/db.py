@@ -17,20 +17,22 @@ CREATE TABLE IF NOT EXISTS files (
     content_type TEXT NOT NULL,
     size INTEGER NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ('input','output','voice')),
+    meta TEXT NOT NULL DEFAULT '{}',
     created_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY,
     key_id TEXT NOT NULL,
     app TEXT NOT NULL,
-    status TEXT NOT NULL,
+    service TEXT NOT NULL,
+    status TEXT NOT NULL
+        CHECK (status IN ('queued','running','done','failed','cancelled')),
     params TEXT NOT NULL DEFAULT '{}',
-    inputs TEXT NOT NULL DEFAULT '[]',
-    outputs TEXT NOT NULL DEFAULT '[]',
+    input_file_ids TEXT NOT NULL DEFAULT '[]',
+    output_file_ids TEXT NOT NULL DEFAULT '[]',
     progress REAL NOT NULL DEFAULT 0,
     error_type TEXT,
     error TEXT,
-    webhook_url TEXT,
     created_at REAL NOT NULL,
     started_at REAL,
     finished_at REAL
