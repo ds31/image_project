@@ -1,6 +1,8 @@
+import asyncio
 import json
 import os
 import secrets
+import shutil
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -106,6 +108,35 @@ class FileStore:
         await self.db.execute("DELETE FROM files WHERE id=?", (file_id,))
         await self.db.commit()
 
-    async def set_kind(self, file_id: str, kind: Kind) -> None:
-        await self.db.execute("UPDATE files SET kind=? WHERE id=?", (kind, file_id))
+    async def make_voice(self, file_id: str) -> None:
+        """Turn a file into a voice sample, moving it under files/ (never results/)."""
+        async with self.db.execute("SELECT path FROM files WHERE id=?", (file_id,)) as cur:
+            row = await cur.fetchone()
+        path = Path(row["path"])
+        dest = path
+        if path.parent != self.dir:
+            dest = self.dir / file_id
+            await asyncio.to_thread(shutil.move, path, dest)
+        await self.db.execute(
+            "UPDATE files SET kind='voice', path=? WHERE id=?", (str(dest), file_id)
+        )
         await self.db.commit()
+
+    async def delete_unused(self, file_id: str) -> bool:
+        """Delete unless it is a voice or an input of a queued/running job.
+
+        The check and the delete are one statement, so no job can start using the
+        file in between.
+        """
+        async with self.db.execute(
+            "DELETE FROM files WHERE id=? AND kind != 'voice' AND NOT EXISTS ("
+            " SELECT 1 FROM jobs, json_each(jobs.input_file_ids)"
+            " WHERE jobs.status IN ('queued','running') AND json_each.value = files.id)"
+            " RETURNING path", (file_id,)
+        ) as cur:
+            row = await cur.fetchone()
+        await self.db.commit()
+        if row is None:
+            return False
+        Path(row["path"]).unlink(missing_ok=True)
+        return True

@@ -168,3 +168,21 @@ async def test_presets_empty_when_tts_not_enabled(tmp_path, profile_yaml):
     ) as c:
         r = await c.get("/v1/voices", headers=H)
         assert r.json() == {"voices": [], "presets": []}
+
+
+async def test_voice_from_job_output_survives_job_delete(tts):
+    r = await tts.post("/v1/tts/speech/jobs", json={"text": "hi", "voice": "alice"}, headers=H)
+    jid = r.json()["job_id"]
+    import asyncio
+    async with asyncio.timeout(5):
+        while (await tts.get(f"/v1/jobs/{jid}", headers=H)).json()["status"] != "done":
+            await asyncio.sleep(0.01)
+    out = (await tts.get(f"/v1/jobs/{jid}/result", headers=H)).json()["files"][0]["file_id"]
+    # replace the worker output with a real wav so it can become a voice
+    rec = await tts.app.state.files.get(out, "admin")
+    rec.path.write_bytes(wav_bytes(1))
+    r = await tts.post("/v1/voices", json={"name": "n", "file_id": out, "ref_text": "t"}, headers=H)
+    assert r.status_code == 201, r.text
+    assert (await tts.delete(f"/v1/jobs/{jid}", headers=H)).status_code == 204
+    kept = await tts.app.state.files.get(out, "admin")
+    assert kept is not None and kept.path.exists() and kept.kind == "voice"

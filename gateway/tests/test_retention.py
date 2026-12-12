@@ -85,3 +85,28 @@ async def test_purge_never_touches_voices(env):
     assert await purge_expired(store, files, NOW, 24) == 1
     assert await store.fetch(job.id) is None
     assert await files.get(voice.id, "k") is not None and voice.path.exists()
+
+
+async def test_voice_from_job_output_survives_purge(env):
+    store, files, tmp = env
+    results = tmp / "results" / "jx"
+    results.mkdir(parents=True)
+    p = results / "o.wav"
+    p.write_bytes(b"x")
+    out = await files.register("k", p, "audio/wav", "output")
+    job = await mkjob(store, "done", 30, [], [out.id])
+    await files.make_voice(out.id)
+    assert await purge_expired(store, files, NOW, 24) == 1
+    rec = await files.get(out.id, "k")
+    assert rec is not None and rec.kind == "voice" and rec.path.exists()
+    assert rec.path.parent == files.dir
+    assert await store.fetch(job.id) is None
+
+
+async def test_purge_keeps_old_output_used_by_queued_job(env):
+    store, files, tmp = env
+    out = await mkfile(files, tmp, "out", "output", 30)
+    await mkjob(store, "done", 30, [], [out.id])
+    await mkjob(store, "queued", 1, [out.id])
+    await purge_expired(store, files, NOW, 24)
+    assert await files.get(out.id, "k") is not None and out.path.exists()

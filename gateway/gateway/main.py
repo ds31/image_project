@@ -65,6 +65,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        install_safe_logging()  # again: uvicorn configures logging after create_app
         async with AsyncExitStack() as stack:
             db = await open_db(settings.data_dir / "gateway.db")
             stack.push_async_callback(db.close)
@@ -269,10 +270,16 @@ def create_app(
         job = await _own_job(job_id, key_id)
         if job.status in ACTIVE:
             raise HTTPException(409, f"job is {job.status}; cancel it first")
+        kept = False
         for fid in job.output_file_ids:
-            await app.state.files.delete(fid)
-        shutil.rmtree(settings.data_dir / "results" / job.id, ignore_errors=True)
+            kept |= not await app.state.files.delete_unused(fid)
+        if not kept:
+            shutil.rmtree(settings.data_dir / "results" / job.id, ignore_errors=True)
         await app.state.jobs.delete(job.id)
         return Response(status_code=204)
 
     return app
+
+
+def create_app_from_env() -> FastAPI:
+    return create_app(Settings())

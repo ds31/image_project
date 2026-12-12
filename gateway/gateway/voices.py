@@ -98,7 +98,7 @@ async def create_voice(body: VoiceCreate, request: Request,
         raise HTTPException(422, "sample must be a wav or mp3 audio file")
     if duration > MAX_SAMPLE_S:
         raise HTTPException(422, f"sample must be at most {MAX_SAMPLE_S:g} s")
-    await st.files.set_kind(rec.id, "voice")
+    await st.files.make_voice(rec.id)
     voice = await st.voices.create(key_id, body.name, rec.id, body.ref_text)
     return {"voice_id": voice.id}
 

@@ -73,3 +73,29 @@ async def test_prompt_never_in_logs(capsys, tmp_path, profile_yaml):
     failed = events[-1]
     assert failed["error_type"] == "RuntimeError" and failed["status"] == "failed"
     assert set(failed) <= set(ALLOWED_FIELDS)
+
+
+async def test_lifespan_reinstalls_safe_logging_after_uvicorn_config(tmp_path, profile_yaml):
+    import uvicorn
+
+    settings = Settings(data_dir=tmp_path, admin_key=ADMIN)
+    app = create_app(settings)
+    uvicorn.Config(app)  # applies uvicorn's LOGGING_CONFIG: handlers and access log back
+    assert logging.getLogger("uvicorn.access").handlers
+    async with app.router.lifespan_context(app):
+        assert logging.getLogger("uvicorn.access").disabled
+        err = logging.getLogger("uvicorn.error")
+        assert all(h.__class__.__name__ == "_TypeOnlyHandler" for h in err.handlers)
+        assert not logging.getLogger("uvicorn").handlers
+
+
+def test_launcher_disables_uvicorn_logging(monkeypatch):
+    import uvicorn
+
+    from gateway import __main__ as launcher
+
+    seen = {}
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **kw: seen.update(args=a, **kw))
+    launcher.main()
+    assert seen["factory"] is True and seen["log_config"] is None
+    assert seen["access_log"] is False and seen["port"] == 8080

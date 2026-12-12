@@ -21,19 +21,16 @@ async def purge_expired(store: JobStore, files: FileStore, now: datetime,
     cutoff = now.timestamp() - retention_hours * 3600
     db = store.db
     async with db.execute(
-        "SELECT input_file_ids FROM jobs WHERE status IN ('queued','running')"
-    ) as cur:
-        protected = {fid for r in await cur.fetchall() for fid in json.loads(r[0])}
-
-    async with db.execute(
         "SELECT id, output_file_ids FROM jobs WHERE status IN ('done','failed','cancelled')"
         " AND COALESCE(finished_at, created_at) < ?", (cutoff,)
     ) as cur:
         old_jobs = [(r["id"], json.loads(r["output_file_ids"])) for r in await cur.fetchall()]
     for job_id, outputs in old_jobs:
+        kept = False
         for fid in outputs:
-            await files.delete(fid)
-        shutil.rmtree(files.dir.parent / "results" / job_id, ignore_errors=True)
+            kept |= not await files.delete_unused(fid)
+        if not kept:
+            shutil.rmtree(files.dir.parent / "results" / job_id, ignore_errors=True)
         await store.delete(job_id)
 
     async with db.execute(
@@ -41,8 +38,7 @@ async def purge_expired(store: JobStore, files: FileStore, now: datetime,
     ) as cur:
         stale = [r["id"] for r in await cur.fetchall()]
     for fid in stale:
-        if fid not in protected:
-            await files.delete(fid)
+        await files.delete_unused(fid)
     return len(old_jobs)
 
 
