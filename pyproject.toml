@@ -2,7 +2,11 @@
 name = "image-project"
 version = "0.0.0"
 requires-python = ">=3.12"
-dependencies = ["genworker", "gateway"]
+dependencies = [
+    "genworker",
+    "gateway",
+    "huggingface-hub>=2.7.0",
+]
 
 [tool.uv.workspace]
 members = ["genworker", "gateway"]

@@ -1,0 +1,140 @@
+# Манифест моделей. Ревизии зафиксированы полными sha коммитов HF; только apache-2.0/mit.
+# Составная запись (components) раскрывается загрузчиком; бэкенды видят /models/<ключ-компонента>.
+models:
+  qwen3.5-4b:
+    repo: Qwen/Qwen3.5-4B
+    revision: 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
+    license: apache-2.0
+    service: llm
+    size_gb: 9.3
+    files: &id001
+    - '*.json'
+    - '*.txt'
+    - '*.safetensors'
+    - '*.model'
+    - '*.jinja'
+    - LICENSE*
+    serve:
+      max_model_len: 8192
+      gpu_memory_utilization: 0.85
+  qwen3.5-9b:
+    repo: Qwen/Qwen3.5-9B
+    revision: c202236235762e1c871ad0ccb60c8ee5ba337b9a
+    license: apache-2.0
+    service: llm
+    size_gb: 19.3
+    files: *id001
+    serve:
+      max_model_len: 16384
+      gpu_memory_utilization: 0.85
+  qwen3.8-27b-fp8:
+    repo: Qwen/Qwen3.8-27B-FP8
+    revision: c3a462cc3d38cf351f3b26cbd763469eeb74ef81
+    license: apache-2.0
+    service: llm
+    size_gb: 30.9
+    files: *id001
+    serve:
+      max_model_len: 32768
+      gpu_memory_utilization: 0.9
+  flux2-klein-4b:
+    repo: black-forest-labs/FLUX.2-klein-4B
+    revision: e7b7dc27f91deacad38e78976d1f2b499d76a294
+    license: apache-2.0
+    service: image
+    size_gb: 16.0
+    files:
+    - LICENSE*
+    - model_index.json
+    - scheduler/*
+    - text_encoder/*
+    - tokenizer/*
+    - transformer/*
+    - vae/*
+  qwen-image-2512:
+    repo: Qwen/Qwen-Image-2512
+    revision: 25468b98e3276ca6700de15c6628e51b7de54a26
+    license: apache-2.0
+    service: image
+    size_gb: 57.7
+    files: *id001
+  qwen-image-edit-2511:
+    repo: Qwen/Qwen-Image-Edit-2511
+    revision: 6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9
+    license: apache-2.0
+    service: image
+    size_gb: 57.7
+    files: *id001
+  qwen3-tts-0.6b-base:
+    repo: Qwen/Qwen3-TTS-12Hz-0.6B-Base
+    revision: 5d83992436eae1d760afd27aff78a71d676296fc
+    license: apache-2.0
+    service: tts
+    size_gb: 2.5
+    files: *id001
+  qwen3-tts-0.6b-customvoice:
+    repo: Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice
+    revision: 85e237c12c027371202489a0ec509ded67b5e4b5
+    license: apache-2.0
+    service: tts
+    size_gb: 2.5
+    files: *id001
+  qwen3-tts-1.7b-base:
+    repo: Qwen/Qwen3-TTS-12Hz-1.7B-Base
+    revision: fd4b254389122332181a7c3db7f27e918eec64e3
+    license: apache-2.0
+    service: tts
+    size_gb: 4.5
+    files: *id001
+  qwen3-tts-1.7b-customvoice:
+    repo: Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice
+    revision: 0c0e3051f131929182e2c023b9537f8b1c68adfe
+    license: apache-2.0
+    service: tts
+    size_gb: 4.5
+    files: *id001
+  qwen3-tts-tokenizer:
+    repo: Qwen/Qwen3-TTS-Tokenizer-12Hz
+    revision: 7dd38ad4e9bad454aae9cd937d0cd577604fe229
+    license: apache-2.0
+    service: tts
+    size_gb: 0.7
+    files: *id001
+  wan2.2-ti2v-5b:
+    repo: Wan-AI/Wan2.2-TI2V-5B-Diffusers
+    revision: b8fff7315c768468a5333511427288870b2e9635
+    license: apache-2.0
+    service: video
+    size_gb: 34.2
+    files: *id001
+  wan2.2-i2v-a14b:
+    repo: Wan-AI/Wan2.2-I2V-A14B-Diffusers
+    revision: 596658fd9ca6b7b71d5057529bbf319ecbc61d74
+    license: apache-2.0
+    service: video
+    size_gb: 126.2
+    files: *id001
+  wan2.2-t2v-a14b:
+    repo: Wan-AI/Wan2.2-T2V-A14B-Diffusers
+    revision: 5be7df9619b54f4e2667b2755bc6a756675b5cd7
+    license: apache-2.0
+    service: video
+    size_gb: 126.2
+    files: *id001
+  qwen-image:
+    service: image
+    components:
+    - qwen-image-2512
+    - qwen-image-edit-2511
+  qwen3-tts-0.6b:
+    service: tts
+    components:
+    - qwen3-tts-0.6b-base
+    - qwen3-tts-0.6b-customvoice
+    - qwen3-tts-tokenizer
+  qwen3-tts-1.7b:
+    service: tts
+    components:
+    - qwen3-tts-1.7b-base
+    - qwen3-tts-1.7b-customvoice
+    - qwen3-tts-tokenizer
