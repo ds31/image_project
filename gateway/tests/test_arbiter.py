@@ -223,3 +223,39 @@ async def test_failed_load_releases_gpu_and_retries_next_time():
         async with arb.acquire("tts"):
             pass
     assert controls["tts"].is_loaded
+
+
+async def test_cancel_during_load_finishes_swap_before_release():
+    """A cancelled acquirer must not abandon an in-flight load and free the card."""
+    arb, controls, log = make({"image": (0, False), "tts": (0, False)})
+    started, gate = asyncio.Event(), asyncio.Event()
+    plain_load = controls["image"].load
+
+    async def gated_load():
+        log.append(("load-start", "image"))
+        started.set()
+        try:
+            await gate.wait()
+        except asyncio.CancelledError:
+            log.append(("load-interrupted", "image"))
+            raise
+        await plain_load()
+
+    controls["image"].load = gated_load
+    t_img = asyncio.create_task(hold(arb, "image", asyncio.Event(), asyncio.Event()))
+    await wait(started.wait())
+    t_img.cancel()
+    tts = (asyncio.Event(), asyncio.Event())
+    t_tts = asyncio.create_task(hold(arb, "tts", *tts))
+    await settle()
+    assert not t_img.done()  # still finishing the swap
+    assert log == [("unload", "tts"), ("load-start", "image")]  # tts not touched yet
+
+    gate.set()
+    await wait(tts[0].wait())
+    tts[1].set()
+    await wait(t_tts)
+    with pytest.raises(asyncio.CancelledError):
+        await wait(t_img)
+    assert log[1:] == [("load-start", "image"), ("load", "image"),
+                       ("unload", "image"), ("load", "tts")]

@@ -51,10 +51,31 @@ class GpuArbiter:
         gpu = self._gpus[cfg.gpu]
         await self._wait_turn(gpu, PRIORITY[service])
         try:
-            await self._switch_to(gpu, cfg.gpu, service)
+            await self._switch_uninterrupted(gpu, cfg.gpu, service)
             yield
         finally:
             await self._release(gpu)
+
+    async def _switch_uninterrupted(self, gpu: _Gpu, index: int, service: str) -> None:
+        """Swap models; a cancel waits for the swap to finish before the card is freed.
+
+        Interrupting the HTTP call would not stop the worker's /load, and the
+        next holder would then load its model next to a half-loaded one.
+        """
+        swap = asyncio.ensure_future(self._switch_to(gpu, index, service))
+        cancelled = False
+        while not swap.done():
+            try:
+                await asyncio.shield(swap)
+            except asyncio.CancelledError:
+                cancelled = True
+            except Exception:  # noqa: BLE001 - re-raised below
+                pass
+        error = swap.exception()  # also marks it retrieved
+        if cancelled:
+            raise asyncio.CancelledError
+        if error is not None:
+            raise error
 
     async def _wait_turn(self, gpu: _Gpu, priority: int) -> None:
         entry = (priority, next(self._seq))

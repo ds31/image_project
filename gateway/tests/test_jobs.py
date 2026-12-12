@@ -6,11 +6,12 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from genworker.fake import FakeBackend
+from genworker.fake import EchoParams, FakeBackend
 from genworker.server import make_worker_app
 from pydantic import BaseModel
 
 from gateway.auth import KeyStore
+from gateway.controls import GenWorkerControl
 from gateway.db import open_db
 from gateway.jobs import JobStore
 from gateway.main import create_app
@@ -51,7 +52,8 @@ class Recorder(httpx.AsyncBaseTransport):
 async def gateway(tmp_path, profile_yaml):
     stack = AsyncExitStack()
 
-    async def _start(backends: dict, services: dict | None = None, profiles: str | None = None):
+    async def _start(backends: dict, services: dict | None = None, profiles: str | None = None,
+                     controls=None):
         services = services or {name: (0, False) for name in backends}
         workers = {s: Recorder(make_worker_app(b, tmp_path)) for s, b in backends.items()}
         http = await stack.enter_async_context(
@@ -63,7 +65,8 @@ async def gateway(tmp_path, profile_yaml):
             compose_profiles=profiles if profiles is not None else ",".join(services),
             worker_urls={s: f"http://{s}" for s in services},
         )
-        app = create_app(settings, worker_http=http, poll_s=0.01, apps_interval_s=0)
+        app = create_app(settings, worker_http=http, poll_s=0.01, apps_interval_s=0,
+                         controls=controls(http) if controls else None)
         await stack.enter_async_context(app.router.lifespan_context(app))
         client = await stack.enter_async_context(
             httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://g")
@@ -354,3 +357,56 @@ async def _busy_scenario(g, occupy, w):
     assert (await g.client.post(f"/v1/jobs/{jid}/cancel", headers=H)).status_code == 200
     st = await wait_status(g.client, jid, {"cancelled", "done", "failed"})
     assert st["status"] == "cancelled"
+
+
+class LoggedControl(GenWorkerControl):
+    """Real genworker control that logs; image's load can be held on a gate."""
+
+    def __init__(self, name, http, log, gate=None, started=None):
+        super().__init__(f"http://{name}", http)
+        self.name, self.log, self.gate, self.started = name, log, gate, started
+
+    async def load(self):
+        if self.gate is not None:
+            self.log.append(("load-start", self.name))
+            self.started.set()
+            try:
+                await self.gate.wait()
+            except asyncio.CancelledError:
+                self.log.append(("load-interrupted", self.name))
+                raise
+        await super().load()
+        self.log.append(("load", self.name))
+
+    async def unload(self):
+        await super().unload()
+        self.log.append(("unload", self.name))
+
+
+async def test_cancel_during_model_load_does_not_abandon_the_load(gateway):
+    log: list = []
+    gate, started = asyncio.Event(), asyncio.Event()
+    tts_backend = FakeBackend(service="tts")
+    tts_backend.apps = {"tts/echo": EchoParams}
+    g = await gateway(
+        {"image": FakeBackend(service="image"), "tts": tts_backend},
+        controls=lambda http: {
+            "image": LoggedControl("image", http, log, gate, started),
+            "tts": LoggedControl("tts", http, log),
+        },
+    )
+    img = await submit(g.client)
+    async with asyncio.timeout(5):
+        await started.wait()
+    r = await g.client.post(f"/v1/jobs/{img}/cancel", headers=H)
+    assert r.status_code == 200 and r.json()["status"] == "cancelled"
+    tts = await submit(g.client, app="tts/echo")
+    await settle()
+    assert log == [("unload", "tts"), ("load-start", "image")]  # tts waits for the swap
+
+    gate.set()
+    assert (await wait_status(g.client, tts, {"done", "failed"}))["status"] == "done"
+    assert log[1:] == [("load-start", "image"), ("load", "image"),
+                       ("unload", "image"), ("load", "tts")]
+    assert (await g.client.get(f"/v1/jobs/{img}", headers=H)).json()["status"] == "cancelled"
+    assert g.workers["image"].runs() == 0
