@@ -86,3 +86,8 @@ async def test_apps_and_load(client):
 
 async def test_unknown_job_404(client):
     assert (await client.get("/run/zzz")).status_code == 404
+
+
+async def test_bad_job_id_422(client):
+    r = await client.post("/run", json={**BODY, "job_id": "../x"})
+    assert r.status_code == 422

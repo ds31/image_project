@@ -5,13 +5,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from .backend import Backend, OutputFile
 
 
 class RunRequest(BaseModel):
-    job_id: str
+    job_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
     app: str
     params: dict = {}
     inputs: list[str] = []
