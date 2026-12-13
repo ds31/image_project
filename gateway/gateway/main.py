@@ -30,6 +30,8 @@ WORKER_TIMEOUT_S = 30.0
 IMAGE_TYPES = ("image/jpeg", "image/png", "image/webp")
 # app → (min files, max files, allowed content types)
 INPUT_RULES = {"image/edit": (1, 3, IMAGE_TYPES)}
+# Apps that take no user input files (tts/speech clones only from a saved voice).
+NO_INPUT_APPS = ("tts/speech", "image/generate")
 
 
 class KeyCreate(BaseModel):
@@ -200,6 +202,8 @@ def create_app(
         file_ids = body.pop("input_file_ids", [])
         if not isinstance(file_ids, list) or not all(isinstance(f, str) for f in file_ids):
             raise HTTPException(422, "input_file_ids must be a list of file ids")
+        if file_ids and app_name in NO_INPUT_APPS:
+            raise HTTPException(400, f"{app_name} takes no input files")
 
         error = best_match(
             Draft202012Validator(app.state.registry.apps[app_name].schema).iter_errors(body)

@@ -135,7 +135,7 @@ class Dispatcher:
             rec = await self.files.get(voice.file_id, voice.key_id) if voice else None
             if rec is None or not rec.path.exists():
                 raise InputMissing("voice is gone")
-            inputs.append(str(rec.path))
+            inputs.insert(0, str(rec.path))  # the worker clones from inputs[0]
             params = {**params, "ref_text": voice.ref_text}
         return {"job_id": job.id, "app": job.app, "params": params, "inputs": inputs}
 

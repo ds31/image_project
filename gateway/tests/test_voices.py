@@ -186,3 +186,29 @@ async def test_voice_from_job_output_survives_job_delete(tts):
     assert (await tts.delete(f"/v1/jobs/{jid}", headers=H)).status_code == 204
     kept = await tts.app.state.files.get(out, "admin")
     assert kept is not None and kept.path.exists() and kept.kind == "voice"
+
+
+async def test_speech_rejects_input_files_400(tts):
+    fid = await upload(tts, wav_bytes(1))
+    r = await tts.post(
+        "/v1/tts/speech/jobs",
+        json={"text": "hi", "voice": "alice", "input_file_ids": [fid]}, headers=H,
+    )
+    assert r.status_code == 400, r.text
+    assert tts.backend.seen == []
+
+
+async def test_voice_sample_is_first_input(tts):
+    sample = await upload(tts, wav_bytes(2))
+    other = await upload(tts, wav_bytes(1))
+    vid = (await tts.post("/v1/voices", json={"name": "a", "file_id": sample, "ref_text": "p"},
+                          headers=H)).json()["voice_id"]
+    # the gateway refuses user inputs here; build the job directly to check the order
+    job = await tts.app.state.jobs.create(
+        "admin", "tts/speech", {"text": "x", "voice": vid}, [other], service="tts"
+    )
+    body = await tts.app.state.dispatcher.run_request(job)
+    voice = await tts.app.state.voices.get(vid)
+    sample_rec = await tts.app.state.files.get(voice.file_id, voice.key_id)
+    other_rec = await tts.app.state.files.get(other, "admin")
+    assert body["inputs"] == [str(sample_rec.path), str(other_rec.path)]

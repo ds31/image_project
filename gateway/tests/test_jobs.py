@@ -214,6 +214,18 @@ async def test_edit_rejects_non_image_input_422(gateway):
     assert g.workers["image"].runs() == 1
 
 
+async def test_generate_rejects_input_files_400(gateway):
+    backend = FakeBackend(service="image")
+    backend.apps["image/generate"] = EditParams
+    g = await gateway({"image": backend})
+    fid = await upload(g.client, PNG, "image/png")
+    r = await g.client.post(
+        "/v1/image/generate/jobs", json={"text": "x", "input_file_ids": [fid]}, headers=H
+    )
+    assert r.status_code == 400
+    assert g.workers["image"].runs() == 0
+
+
 async def test_foreign_input_file_404(gateway):
     g = await gateway({"image": FakeBackend(service="image")})
     r = await g.client.post("/v1/admin/keys", json={"name": "b"}, headers=H)
