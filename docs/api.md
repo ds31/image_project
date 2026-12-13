@@ -25,7 +25,7 @@ curl -X DELETE $URL/v1/admin/keys/k_... -H "Authorization: Bearer $A"
 curl $URL/v1/apps -H "Authorization: Bearer $K"
 ```
 
-Приложения: `image/generate`, `image/edit`, `tts/speech`. LLM — это чат, не приложение.
+Приложения: `image/generate`, `image/edit`, `tts/speech`, `video/image-to-video`, `video/text-to-video`. LLM — это чат, не приложение.
 
 ## Файлы
 
@@ -67,7 +67,7 @@ curl -X POST $URL/v1/image/generate/jobs -H "Authorization: Bearer $K" -H "Conte
 
 ### Правка картинки
 
-1–3 фото-образца, без масок. Параметры: `prompt`, `steps`, `seed`.
+1–3 фото-образца (JPEG, PNG или WebP), без масок; другое число файлов или другой тип — ответ 400. Параметры: `prompt`, `steps`, `seed`.
 
 ```bash
 curl -X POST $URL/v1/image/edit/jobs -H "Authorization: Bearer $K" -H "Content-Type: application/json" \
@@ -87,7 +87,7 @@ curl -X POST $URL/v1/tts/speech/jobs -H "Authorization: Bearer $K" -H "Content-T
 
 > Видео не проверено на GPU: первый запуск на целевом сервере — приёмка.
 
-Два приложения: `video/image-to-video` (ровно 1 фото в `input_file_ids`) и `video/text-to-video` (без входных файлов). Результат — один файл `video.mp4` (`video/mp4`) и метаданные (`seed`, размеры, `fps`, `num_frames`, `duration_s`).
+Два приложения: `video/image-to-video` (ровно 1 фото JPEG, PNG или WebP в `input_file_ids`) и `video/text-to-video` (без входных файлов). Другое число файлов или другой тип файла — ответ 400, задание не создаётся. Результат — один файл `video.mp4` (`video/mp4`) и метаданные (`seed`, размеры, `fps`, `num_frames`, `duration_s`).
 
 Параметры:
 
@@ -100,7 +100,7 @@ curl -X POST $URL/v1/tts/speech/jobs -H "Authorization: Bearer $K" -H "Content-T
 | `seed` | целое 0–4294967295 |
 | `guidance` | 0–20 |
 
-Частота кадров: 24 (TI2V-5B) или 16 (A14B). Фото должно быть не вытянутее 4:1 (соотношение сторон не больше 4 к 1), иначе задание отклоняется. Задание идёт долго (минуты, на A14B до 20 минут), опрашивайте статус не чаще раза в несколько секунд.
+Частота кадров: 24 (TI2V-5B) или 16 (A14B). Фото должно быть не вытянутее 4:1 (соотношение сторон не больше 4 к 1). Это проверяет сервис видео, а не шлюз: задание создаётся, но завершается со статусом `failed` и `error_type` = `ValueError`. Задание идёт долго (минуты, на A14B до 20 минут), опрашивайте статус не чаще раза в несколько секунд.
 
 ```bash
 # 1. загрузить фото
@@ -192,7 +192,7 @@ curl -X POST $URL/v1/voices -H "Authorization: Bearer $A" -H "Content-Type: appl
 ## Чат (LLM)
 
 OpenAI-совместимый API: `GET /v1/models`, `POST /v1/chat/completions` (в том числе `"stream": true`). Модель всегда называется `llm`, поле `model` игнорируется.
-Фото в сообщение вкладывается ссылкой на загруженный файл: `"url": "file:<id>"`.
+Фото в сообщение вкладывается ссылкой на загруженный файл: `"url": "file:<id>"`, или прямо в запросе как `data:`-ссылка. Ссылки `http://` и `https://` (и любые другие, кроме `file:` и `data:`) шлюз отклоняет с ответом 400: модель ничего не скачивает из сети. Это касается всех полей с медиа (`image_url`, `video_url`, `audio_url`, `input_audio`, `input_image`), в любой части сообщения; в `input_audio.data` можно передать и просто base64.
 
 ```bash
 curl $URL/v1/chat/completions -H "Authorization: Bearer $K" -H "Content-Type: application/json" -d '{
@@ -217,6 +217,7 @@ for chunk in client.chat.completions.create(
 
 | Код | Когда |
 |---|---|
+| 400 | неверные входные файлы (число или тип) для приложения; в чате ссылка не `file:` и не `data:` |
 | 401 | нет ключа или ключ неверный |
 | 403 | нужен ключ администратора |
 | 404 | нет такого файла, задания или приложения; сервис выключен |
