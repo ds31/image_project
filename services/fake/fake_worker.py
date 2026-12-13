@@ -1,7 +1,7 @@
-"""CPU stand-ins for the image and tts workers: same app names and param schemas, fake output.
+"""CPU stand-ins for the image, video and tts workers: same app names and param schemas, fake output.
 
 Used only by compose.fake.yaml to run the offline e2e on a host without GPU.
-FAKE_SERVICE=image|tts picks which worker to imitate.
+FAKE_SERVICE=image|video|tts picks which worker to imitate.
 """
 from __future__ import annotations
 
@@ -19,8 +19,14 @@ from genworker.backend import OutputFile
 from genworker.server import make_worker_app
 from image_worker.backends import APPS as IMAGE_APPS
 from pydantic import BaseModel
+from video_worker.backends import APPS as VIDEO_APPS
+from video_worker.backends import I2V_APP
 from tts_worker.backends import APPS as TTS_APPS
 from tts_worker.backends import SAMPLE_RATE
+
+
+# 64x64 grey, 0.2 s, H.264: a real, playable mp4 (ftyp box first)
+TINY_MP4 = Path(__file__).with_name("tiny.mp4")
 
 
 def _png(width: int, height: int) -> bytes:
@@ -47,7 +53,7 @@ class FakeWorker:
     def __init__(self, service: str):
         self.service = service
         self.apps: dict[str, type[BaseModel]] = dict(
-            IMAGE_APPS if service == "image" else TTS_APPS)
+            {"image": IMAGE_APPS, "video": VIDEO_APPS, "tts": TTS_APPS}[service])
         self.loaded = False
 
     def load(self) -> None:
@@ -62,6 +68,12 @@ class FakeWorker:
             out = out_dir / "speech.wav"
             out.write_bytes(_wav())
             return [OutputFile(out, "audio/wav", {"sample_rate": SAMPLE_RATE})]
+        if app in VIDEO_APPS:
+            if (app == I2V_APP) != (len(inputs) == 1):
+                raise ValueError("video/image-to-video needs exactly 1 image, text-to-video none")
+            out = out_dir / "video.mp4"
+            out.write_bytes(TINY_MP4.read_bytes())
+            return [OutputFile(out, "video/mp4", {"fps": 5, "duration_s": 0.2})]
         if app == "image/edit" and not inputs:
             raise ValueError("image/edit needs input images")
         w = getattr(params, "width", 256)

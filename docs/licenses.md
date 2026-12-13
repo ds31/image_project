@@ -27,4 +27,6 @@
 | wan2.2-i2v-a14b | [Wan-AI/Wan2.2-I2V-A14B-Diffusers](https://huggingface.co/Wan-AI/Wan2.2-I2V-A14B-Diffusers/tree/596658fd9ca6b7b71d5057529bbf319ecbc61d74) | `596658fd9ca6b7b71d5057529bbf319ecbc61d74` | apache-2.0 | [apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) |
 | wan2.2-t2v-a14b | [Wan-AI/Wan2.2-T2V-A14B-Diffusers](https://huggingface.co/Wan-AI/Wan2.2-T2V-A14B-Diffusers/tree/5be7df9619b54f4e2667b2755bc6a756675b5cd7) | `5be7df9619b54f4e2667b2755bc6a756675b5cd7` | apache-2.0 | [apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) |
 
-Составные модели (`qwen-image`, `qwen3-tts-0.6b`, `qwen3-tts-1.7b`) состоят из перечисленных выше компонентов и отдельных лицензий не имеют.
+Видео — семейство Wan 2.2 (Wan-AI), лицензия Apache-2.0: `wan2.2-ti2v-5b` для профилей `dev`, `small`, `standard`; `wan2.2-a14b` (I2V-A14B вместе с T2V-A14B) для `big1` и `full`.
+
+Составные модели (`qwen-image`, `qwen3-tts-0.6b`, `qwen3-tts-1.7b`, `wan2.2-a14b`) состоят из перечисленных выше компонентов и отдельных лицензий не имеют.

@@ -1,4 +1,4 @@
-# Сервисы включаются через COMPOSE_PROFILES (llm, image, tts); шлюз работает всегда.
+# Сервисы включаются через COMPOSE_PROFILES (llm, image, tts, video); шлюз работает всегда.
 name: genstack
 
 x-worker: &worker
@@ -34,6 +34,7 @@ services:
     depends_on:
       llm: {condition: service_healthy, required: false}
       image: {condition: service_healthy, required: false}
+      video: {condition: service_healthy, required: false}
       tts: {condition: service_healthy, required: false}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"]
@@ -78,6 +79,13 @@ services:
       timeout: 5s
       retries: 60
       start_period: 30s
+
+  video:
+    <<: *worker
+    profiles: [video]
+    build: {context: ., dockerfile: services/video/Dockerfile}
+    image: genstack/video:dev
+    healthcheck: *worker-health
 
   tts:
     <<: *worker

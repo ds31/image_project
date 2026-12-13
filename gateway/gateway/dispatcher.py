@@ -23,6 +23,10 @@ class WorkerLostJob(Exception):
     pass
 
 
+class WorkerUnreachable(Exception):
+    pass
+
+
 class InputMissing(Exception):
     pass
 
@@ -30,7 +34,8 @@ class InputMissing(Exception):
 class Dispatcher:
     def __init__(self, store: JobStore, files: FileStore, registry: Registry,
                  arbiter: GpuArbiter, worker_http: httpx.AsyncClient, *,
-                 poll_s: float = 1.0, voices: VoiceStore | None = None):
+                 poll_s: float = 1.0, voices: VoiceStore | None = None,
+                 poll_grace_s: float = 300.0):
         self.voices = voices
         self.store = store
         self.files = files
@@ -38,9 +43,12 @@ class Dispatcher:
         self.arbiter = arbiter
         self.http = worker_http
         self.poll_s = poll_s
+        self.poll_grace_s = poll_grace_s
         self._tasks: dict[str, asyncio.Task] = {}
         self._on_worker: set[str] = set()  # jobs past the arbiter, owned by a worker
         self._cancelling: set[str] = set()  # user asked to cancel
+        # service → ids of runs we gave up on while the worker was unreachable
+        self._orphans: dict[str, set[str]] = {}
 
     def submit(self, job: Job) -> None:
         log_event("job_submitted", job_id=job.id, app=job.app, key_id=job.key_id,
@@ -80,13 +88,22 @@ class Dispatcher:
                   duration_ms=round((time.time() - job.created_at) * 1000))
 
     async def recover(self) -> None:
-        """On start: jobs that were running are lost, queued ones are resubmitted."""
+        """On start: jobs that were running are lost, queued ones are resubmitted.
+
+        A lost job may still be running on its worker: it becomes an orphan and is
+        cancelled now, or, if the worker does not answer, before the service is next
+        used or unloaded.
+        """
         for job in await self.store.list_by_status("running"):
             await self.store.update(
                 job.id, status="failed", error_type="GatewayRestart",
                 error="gateway restarted while the job was running",
                 finished_at=time.time(),
             )
+            if job.service in self.registry.urls:
+                self._orphans.setdefault(job.service, set()).add(job.id)
+        for service in list(self._orphans):
+            await self.cancel_orphans(service)
         for job in await self.store.list_by_status("queued"):
             self.submit(job)
 
@@ -143,6 +160,7 @@ class Dispatcher:
         url = self.registry.urls[job.service]
         body = await self.run_request(job)
         while True:
+            await self.cancel_orphans(job.service)
             r = await self.http.post(f"{url}/run", json=body)
             if r.status_code != 409:
                 break
@@ -152,12 +170,34 @@ class Dispatcher:
             await asyncio.sleep(self.poll_s)
         if r.status_code >= 400:
             raise WorkerRejected(f"worker answered {r.status_code}: {r.text[:500]}")
-        if job.id in self._cancelling:  # cancel came while /run was in flight
-            await self._cancel_on_worker(job)
+        acked = False  # the worker confirmed our cancel (2xx/404)
         progress = 0.0
+        last_ok = time.monotonic()
         while True:
+            if job.id in self._cancelling and not acked:
+                # Also covers a cancel that came while /run was in flight or the
+                # worker was unreachable: re-sent until the worker confirms.
+                acked = await self._cancel_on_worker(job)
             await asyncio.sleep(self.poll_s)
-            r = await self.http.get(f"{url}/run/{job.id}")
+            try:
+                r = await self.http.get(f"{url}/run/{job.id}")
+                broken = r.status_code >= 500
+            except httpx.TransportError:
+                broken = True
+            if broken:
+                # Network blip or worker busy restarting: keep the job (and the GPU)
+                # until the worker has been silent for the whole grace window.
+                if time.monotonic() - last_ok >= self.poll_grace_s:
+                    if not acked:
+                        # The run may still be alive: cancel it when the worker is back.
+                        self._orphans.setdefault(job.service, set()).add(job.id)
+                        log_event("job_orphaned", job_id=job.id, app=job.app,
+                                  key_id=job.key_id)
+                    if job.id in self._cancelling:
+                        return {"status": "cancelled"}
+                    raise WorkerUnreachable("the worker stopped answering")
+                continue
+            last_ok = time.monotonic()
             if r.status_code == 404:
                 raise WorkerLostJob("the worker restarted and lost the job")
             r.raise_for_status()
@@ -188,8 +228,22 @@ class Dispatcher:
             await self.store.update(job.id, status="cancelled", finished_at=now)
             self._log_end(job, "cancelled")
 
-    async def _cancel_on_worker(self, job: Job) -> None:
+    async def _cancel_on_worker(self, job: Job) -> bool:
+        """Ask the worker to stop; True once it answered 2xx or 404."""
+        return await self._post_cancel(job.service, job.id)
+
+    async def _post_cancel(self, service: str, job_id: str) -> bool:
         try:
-            await self.http.post(f"{self.registry.urls[job.service]}/run/{job.id}/cancel")
+            r = await self.http.post(f"{self.registry.urls[service]}/run/{job_id}/cancel")
         except httpx.HTTPError:
-            pass  # unreachable worker: the poll loop will fail the job
+            return False  # unreachable worker: retried by the poll loop / orphan sweep
+        return r.status_code < 300 or r.status_code == 404
+
+    async def cancel_orphans(self, service: str) -> None:
+        """Stop runs we gave up on (outage, gateway restart) before the service takes
+        new work or is unloaded. Unconfirmed cancels stay for the next call."""
+        orphans = self._orphans.get(service)
+        for job_id in list(orphans or ()):
+            if await self._post_cancel(service, job_id):
+                orphans.discard(job_id)
+                log_event("orphan_cancelled", job_id=job_id)

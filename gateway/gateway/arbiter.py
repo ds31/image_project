@@ -6,14 +6,20 @@ Rules:
 - waiters are served by (PRIORITY[service], arrival order);
 - before a non-resident service is loaded, the other non-resident services
   on the same card are unloaded. A running job is never pre-empted.
+- a worker can still be busy with a run the gateway gave up on (grace expiry,
+  gateway restart). Before unloading it, `before_unload(service)` lets the
+  dispatcher cancel such runs; while the worker answers 409 busy, the unload is
+  retried for up to `unload_wait_s`, and only then fails.
 """
 
 import asyncio
 import heapq
 import itertools
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
+import httpx
 from genworker.profile import ServiceCfg
 
 from .controls import WorkerControl
@@ -30,9 +36,14 @@ class _Gpu:
 
 
 class GpuArbiter:
-    def __init__(self, services: dict[str, ServiceCfg], controls: dict[str, WorkerControl]):
+    def __init__(self, services: dict[str, ServiceCfg], controls: dict[str, WorkerControl],
+                 *, unload_wait_s: float = 300.0, retry_s: float = 1.0,
+                 before_unload: Callable[[str], Awaitable[None]] | None = None):
         self.services = services
         self.controls = controls
+        self.unload_wait_s = unload_wait_s
+        self.retry_s = retry_s
+        self.before_unload = before_unload  # set by the gateway: cancel orphaned runs
         self._gpus = {cfg.gpu: _Gpu() for cfg in services.values()}
         self._seq = itertools.count()
 
@@ -108,6 +119,20 @@ class GpuArbiter:
         gpu.current = None  # unknown until the swap completes
         for other, cfg in self.services.items():
             if other != service and cfg.gpu == index and not cfg.resident:
-                await self.controls[other].unload()
+                await self._unload(other)
         await self.controls[service].load()
         gpu.current = service
+
+    async def _unload(self, service: str) -> None:
+        """Unload `service`, first stopping a run left on its worker (409 busy)."""
+        deadline = time.monotonic() + self.unload_wait_s
+        while True:
+            if self.before_unload is not None:
+                await self.before_unload(service)
+            try:
+                await self.controls[service].unload()
+                return
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code != 409 or time.monotonic() >= deadline:
+                    raise
+            await asyncio.sleep(self.retry_s)

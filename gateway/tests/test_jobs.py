@@ -53,7 +53,7 @@ async def gateway(tmp_path, profile_yaml):
     stack = AsyncExitStack()
 
     async def _start(backends: dict, services: dict | None = None, profiles: str | None = None,
-                     controls=None):
+                     controls=None, **settings_kw):
         services = services or {name: (0, False) for name in backends}
         workers = {s: Recorder(make_worker_app(b, tmp_path)) for s, b in backends.items()}
         http = await stack.enter_async_context(
@@ -63,7 +63,7 @@ async def gateway(tmp_path, profile_yaml):
             data_dir=tmp_path, admin_key=ADMIN, config_path=profile_yaml(services),
             hw_profile="test",
             compose_profiles=profiles if profiles is not None else ",".join(services),
-            worker_urls={s: f"http://{s}" for s in services},
+            worker_urls={s: f"http://{s}" for s in services}, **settings_kw,
         )
         app = create_app(settings, worker_http=http, poll_s=0.01, apps_interval_s=0,
                          controls=controls(http) if controls else None)
@@ -189,7 +189,7 @@ async def test_invalid_params_422_worker_not_called(gateway):
     assert g.workers["image"].runs() == 0
 
 
-async def test_edit_rejects_non_image_input_422(gateway):
+async def test_edit_rejects_wrong_inputs_400(gateway):
     backend = FakeBackend(service="image")
     backend.apps["image/edit"] = EditParams
     g = await gateway({"image": backend})
@@ -202,9 +202,9 @@ async def test_edit_rejects_non_image_input_422(gateway):
         )
 
     r = await edit([txt])
-    assert r.status_code == 422 and "image/png" in r.json()["detail"]
-    assert (await edit([])).status_code == 422
-    assert (await edit(pngs)).status_code == 422  # 4 > 3
+    assert r.status_code == 400 and "image/png" in r.json()["detail"]
+    assert (await edit([])).status_code == 400
+    assert (await edit(pngs)).status_code == 400  # 4 > 3
     assert (await edit(["f_0000000000000000"])).status_code == 404
     assert g.workers["image"].runs() == 0
 
@@ -222,7 +222,7 @@ async def test_generate_rejects_input_files_400(gateway):
     r = await g.client.post(
         "/v1/image/generate/jobs", json={"text": "x", "input_file_ids": [fid]}, headers=H
     )
-    assert r.status_code == 400
+    assert r.status_code == 400, r.text
     assert g.workers["image"].runs() == 0
 
 
@@ -422,3 +422,33 @@ async def test_cancel_during_model_load_does_not_abandon_the_load(gateway):
                        ("unload", "image"), ("load", "tts")]
     assert (await g.client.get(f"/v1/jobs/{img}", headers=H)).json()["status"] == "cancelled"
     assert g.workers["image"].runs() == 0
+
+
+async def test_text_to_video_rejects_inputs(gateway):
+    backend = FakeBackend(service="video")
+    backend.apps = {"video/text-to-video": EchoParams}
+    g = await gateway({"video": backend})
+    r = await g.client.post("/v1/video/text-to-video/jobs", headers=H,
+                            json={"text": "hi", "input_file_ids": ["f_x"]})
+    assert r.status_code == 400, r.text
+
+
+async def test_image_to_video_needs_exactly_one_image_400(gateway):
+    backend = FakeBackend(service="video")
+    backend.apps = {"video/image-to-video": EchoParams}
+    g = await gateway({"video": backend})
+    txt = await upload(g.client, b"not an image", "text/plain")
+    pngs = [await upload(g.client, PNG, "image/png") for _ in range(2)]
+
+    async def i2v(ids):
+        return await g.client.post("/v1/video/image-to-video/jobs", headers=H,
+                                   json={"text": "x", "input_file_ids": ids})
+
+    for ids in ([], pngs, [txt]):
+        r = await i2v(ids)
+        assert r.status_code == 400, (ids, r.text)
+    assert g.workers["video"].runs() == 0
+    r = await i2v(pngs[:1])
+    assert r.status_code == 202
+    await wait_status(g.client, r.json()["job_id"], {"done"})
+    assert g.workers["video"].runs() == 1

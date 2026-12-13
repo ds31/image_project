@@ -22,5 +22,6 @@ class Settings(BaseSettings):
     admin_key: str = Field(min_length=32)
     retention_hours: int = 24
     max_upload_mb: int = 50
+    poll_grace_s: float = 300.0  # how long a worker may stay unreachable mid-job
     webhook_allowlist: list[str] = []
     worker_urls: dict[str, str] = Field(default_factory=_default_worker_urls)
