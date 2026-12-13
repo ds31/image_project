@@ -4,6 +4,12 @@
 
 Допускаются только лицензии `apache-2.0` и `mit`.
 
+## Что и под какой лицензией
+
+- **Веса моделей** — только Apache-2.0 (таблица ниже).
+- **Python-библиотеки** в образах — разрешающие лицензии (Apache, MIT, BSD, ISC, HPND).
+- **Системные программы в образе `tts`** — `ffmpeg` и `sox` и библиотека `libsndfile` из пакетов Ubuntu, они под GPL/LGPL. Образ их не изменяет: `ffmpeg` и `sox` запускаются как отдельные программы, `libsndfile` подключается как разделяемая библиотека.
+
 | Модель | Репозиторий | Ревизия | Лицензия | Ссылка на лицензию |
 |---|---|---|---|---|
 | qwen3.5-4b | [Qwen/Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B/tree/851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a) | `851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a` | apache-2.0 | [apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) |
