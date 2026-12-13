@@ -101,3 +101,12 @@ def test_mp3_encoding(tmp_path):
     encode_mp3(wav, sr, out)
     assert out.stat().st_size > 0
     assert abs(sf.info(str(out)).duration - 1.0) <= 0.05
+
+
+def test_load_requires_speech_tokenizer_dir(tmp_path):
+    for n in ("base", "custom"):
+        (tmp_path / n).mkdir()
+    b = Qwen3TTSBackend(tmp_path / "base", tmp_path / "custom", tmp_path / "tok")
+    with pytest.raises(FileNotFoundError, match="speech_tokenizer"):
+        b.load()
+    assert not b.loaded

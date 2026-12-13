@@ -117,8 +117,8 @@ class Qwen3TTSBackend:
     def __init__(self, base_dir: Path, custom_dir: Path, tokenizer_dir: Path) -> None:
         self.base_dir = Path(base_dir)
         self.custom_dir = Path(custom_dir)
-        # The model dirs bundle the same 12 Hz speech tokenizer under speech_tokenizer/;
-        # the library loads it from there, so this dir is only kept for the model layout.
+        # The library loads the 12 Hz speech tokenizer from speech_tokenizer/ inside each model
+        # dir (checked in load()); this dir is only kept for the model layout.
         self.tokenizer_dir = Path(tokenizer_dir)
         self.apps = dict(APPS)
         self.loaded = False
@@ -126,6 +126,9 @@ class Qwen3TTSBackend:
         self.custom: Any = None
 
     def load(self) -> None:
+        for d in (self.base_dir, self.custom_dir):
+            if not (d / "speech_tokenizer" / "config.json").is_file():
+                raise FileNotFoundError("speech_tokenizer/ is missing in a Qwen3-TTS model dir")
         import torch
         from qwen_tts import Qwen3TTSModel
 

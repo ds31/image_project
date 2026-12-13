@@ -24,11 +24,10 @@ WORKDIR /app
 COPY genworker/ /app/genworker/
 COPY services/tts/ /app/services/tts/
 
-# Dependencies are installed at build time only; the container never needs network.
-RUN uv venv --python 3.12 /app/.venv \
- && uv pip install --python /app/.venv/bin/python \
-      --extra-index-url https://download.pytorch.org/whl/cu130 --index-strategy unsafe-best-match \
-      --no-sources /app/genworker /app/services/tts \
+# Dependencies come from services/tts/uv.lock (own environment: transformers 4.57.3, torch cu130);
+# installed at build time only, the container never needs network.
+RUN UV_PROJECT_ENVIRONMENT=/app/.venv uv sync --project /app/services/tts --python 3.12 \
+      --frozen --no-dev --no-editable \
  && chmod -R a+rX /opt/python /app
 
 RUN useradd --create-home --uid 10001 worker \
