@@ -55,7 +55,7 @@ services:
     environment:
       HW_PROFILE: ${HW_PROFILE:?задайте HW_PROFILE в .env}
       MANIFEST_PATH: /config/manifest.yaml
-    ipc: host
+    shm_size: 8gb
     deploy:
       resources:
         reservations:

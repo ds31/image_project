@@ -5,7 +5,7 @@ x-fake: &fake
   build: !override {context: ., dockerfile: services/fake/Dockerfile}
   entrypoint: []
   deploy: !reset null
-  ipc: !reset null
+  shm_size: !reset null
   volumes: !override
     - genstack-data:/data
     - ./config:/config:ro

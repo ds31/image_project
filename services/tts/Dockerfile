@@ -7,6 +7,8 @@ ENV HF_HUB_OFFLINE=1 \
     DO_NOT_TRACK=1 \
     PYTHONUNBUFFERED=1 \
     UV_LINK_MODE=copy \
+    UV_NO_CACHE=1 \
+    PIP_NO_CACHE_DIR=1 \
     UV_PYTHON_INSTALL_DIR=/opt/python \
     MODELS_ROOT=/models \
     DATA_DIR=/data \
@@ -18,7 +20,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ffmpeg sox libsndfile1 \
  && rm -rf /var/lib/apt/lists/*
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.8.18 /uv /usr/local/bin/uv
 
 WORKDIR /app
 COPY genworker/ /app/genworker/
