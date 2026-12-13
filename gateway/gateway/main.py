@@ -31,7 +31,7 @@ IMAGE_TYPES = ("image/jpeg", "image/png", "image/webp")
 # app → (min files, max files, allowed content types)
 INPUT_RULES = {"image/edit": (1, 3, IMAGE_TYPES)}
 # Apps that take no user input files (tts/speech clones only from a saved voice).
-NO_INPUT_APPS = ("tts/speech", "image/generate")
+NO_INPUT_APPS = ("tts/speech", "image/generate", "video/text-to-video")
 
 
 class KeyCreate(BaseModel):
@@ -97,6 +97,7 @@ def create_app(
             dispatcher = Dispatcher(
                 app.state.jobs, app.state.files, registry, app.state.arbiter, http,
                 poll_s=poll_s, voices=app.state.voices,
+                poll_grace_s=settings.poll_grace_s,
             )
             app.state.dispatcher = dispatcher
             stack.push_async_callback(dispatcher.close)

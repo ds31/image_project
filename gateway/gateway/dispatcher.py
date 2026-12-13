@@ -23,6 +23,10 @@ class WorkerLostJob(Exception):
     pass
 
 
+class WorkerUnreachable(Exception):
+    pass
+
+
 class InputMissing(Exception):
     pass
 
@@ -30,7 +34,8 @@ class InputMissing(Exception):
 class Dispatcher:
     def __init__(self, store: JobStore, files: FileStore, registry: Registry,
                  arbiter: GpuArbiter, worker_http: httpx.AsyncClient, *,
-                 poll_s: float = 1.0, voices: VoiceStore | None = None):
+                 poll_s: float = 1.0, voices: VoiceStore | None = None,
+                 poll_grace_s: float = 300.0):
         self.voices = voices
         self.store = store
         self.files = files
@@ -38,6 +43,7 @@ class Dispatcher:
         self.arbiter = arbiter
         self.http = worker_http
         self.poll_s = poll_s
+        self.poll_grace_s = poll_grace_s
         self._tasks: dict[str, asyncio.Task] = {}
         self._on_worker: set[str] = set()  # jobs past the arbiter, owned by a worker
         self._cancelling: set[str] = set()  # user asked to cancel
@@ -155,9 +161,21 @@ class Dispatcher:
         if job.id in self._cancelling:  # cancel came while /run was in flight
             await self._cancel_on_worker(job)
         progress = 0.0
+        last_ok = time.monotonic()
         while True:
             await asyncio.sleep(self.poll_s)
-            r = await self.http.get(f"{url}/run/{job.id}")
+            try:
+                r = await self.http.get(f"{url}/run/{job.id}")
+                broken = r.status_code >= 500
+            except httpx.TransportError:
+                broken = True
+            if broken:
+                # Network blip or worker busy restarting: keep the job (and the GPU)
+                # until the worker has been silent for the whole grace window.
+                if time.monotonic() - last_ok >= self.poll_grace_s:
+                    raise WorkerUnreachable("the worker stopped answering")
+                continue
+            last_ok = time.monotonic()
             if r.status_code == 404:
                 raise WorkerLostJob("the worker restarted and lost the job")
             r.raise_for_status()

@@ -53,7 +53,7 @@ async def gateway(tmp_path, profile_yaml):
     stack = AsyncExitStack()
 
     async def _start(backends: dict, services: dict | None = None, profiles: str | None = None,
-                     controls=None):
+                     controls=None, **settings_kw):
         services = services or {name: (0, False) for name in backends}
         workers = {s: Recorder(make_worker_app(b, tmp_path)) for s, b in backends.items()}
         http = await stack.enter_async_context(
@@ -63,7 +63,7 @@ async def gateway(tmp_path, profile_yaml):
             data_dir=tmp_path, admin_key=ADMIN, config_path=profile_yaml(services),
             hw_profile="test",
             compose_profiles=profiles if profiles is not None else ",".join(services),
-            worker_urls={s: f"http://{s}" for s in services},
+            worker_urls={s: f"http://{s}" for s in services}, **settings_kw,
         )
         app = create_app(settings, worker_http=http, poll_s=0.01, apps_interval_s=0,
                          controls=controls(http) if controls else None)
@@ -222,7 +222,7 @@ async def test_generate_rejects_input_files_400(gateway):
     r = await g.client.post(
         "/v1/image/generate/jobs", json={"text": "x", "input_file_ids": [fid]}, headers=H
     )
-    assert r.status_code == 400
+    assert r.status_code == 400, r.text
     assert g.workers["image"].runs() == 0
 
 
@@ -422,3 +422,12 @@ async def test_cancel_during_model_load_does_not_abandon_the_load(gateway):
                        ("unload", "image"), ("load", "tts")]
     assert (await g.client.get(f"/v1/jobs/{img}", headers=H)).json()["status"] == "cancelled"
     assert g.workers["image"].runs() == 0
+
+
+async def test_text_to_video_rejects_inputs(gateway):
+    backend = FakeBackend(service="video")
+    backend.apps = {"video/text-to-video": EchoParams}
+    g = await gateway({"video": backend})
+    r = await g.client.post("/v1/video/text-to-video/jobs", headers=H,
+                            json={"text": "hi", "input_file_ids": ["f_x"]})
+    assert r.status_code == 400, r.text

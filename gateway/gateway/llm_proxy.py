@@ -25,8 +25,30 @@ def _llm_url(request: Request) -> str:
     return registry.urls["llm"]
 
 
+MEDIA_PARTS = ("image_url", "video_url", "audio_url", "input_audio")
+ONLY_LOCAL = "only file: and data: urls are allowed"
+
+
+def _url_holder(part: dict) -> tuple[dict, str] | None:
+    """(dict, key) holding the part's reference: url, or input_audio's data/url."""
+    kind = part["type"]
+    inner = part.get(kind)
+    if not isinstance(inner, dict):
+        raise HTTPException(400, ONLY_LOCAL)
+    if kind == "input_audio":
+        for key in ("data", "url"):
+            if key in inner:
+                return inner, key
+        return None  # raw base64 payload is not here: nothing to fetch
+    return inner, "url"
+
+
 async def _inline_files(body: dict, files, key_id: str) -> None:
-    """Replace image_url.url "file:<id>" with a data: URL (404 for foreign/missing files)."""
+    """Allow only file:/data: media URLs; replace "file:<id>" with a data: URL.
+
+    Remote URLs would make vLLM fetch from the network (400); foreign or missing
+    files are a 404.
+    """
     messages = body.get("messages")
     if not isinstance(messages, list):
         return
@@ -35,18 +57,28 @@ async def _inline_files(body: dict, files, key_id: str) -> None:
         if not isinstance(content, list):
             continue
         for part in content:
-            if not isinstance(part, dict) or part.get("type") != "image_url":
+            if not isinstance(part, dict) or part.get("type") not in MEDIA_PARTS:
                 continue
-            image = part.get("image_url")
-            url = image.get("url") if isinstance(image, dict) else None
-            if not isinstance(url, str) or not url.startswith(FILE_PREFIX):
+            holder = _url_holder(part)
+            if holder is None:
                 continue
+            inner, key = holder
+            url = inner.get(key)
+            if not isinstance(url, str):
+                raise HTTPException(400, ONLY_LOCAL)
+            if part["type"] == "input_audio" and key == "data" and not url.startswith(
+                    (FILE_PREFIX, "data:", "http:", "https:")):
+                continue  # input_audio.data is plain base64 by spec
+            if url.startswith("data:"):
+                continue
+            if not url.startswith(FILE_PREFIX):
+                raise HTTPException(400, ONLY_LOCAL)
             fid = url[len(FILE_PREFIX):]
             rec = await files.get(fid, key_id)
             if rec is None or not rec.path.exists():
                 raise HTTPException(404, f"file not found: {fid}")
             data = await asyncio.to_thread(rec.path.read_bytes)
-            image["url"] = f"data:{rec.content_type};base64,{base64.b64encode(data).decode()}"
+            inner[key] = f"data:{rec.content_type};base64,{base64.b64encode(data).decode()}"
 
 
 @router.get("/v1/models")

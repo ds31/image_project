@@ -165,3 +165,39 @@ async def test_llm_not_enabled_is_404(tmp_path, profile_yaml):
         assert (r.status_code, r.json()["detail"]) == (404, "service not enabled: llm")
         assert (await c.get("/v1/models", headers=H)).status_code == 404
     await http.aclose()
+
+
+def _parts_body(part):
+    return {"model": "x", "messages": [{"role": "user", "content": [part]}]}
+
+
+async def test_chat_rejects_remote_urls(llm):
+    for part in (
+        {"type": "image_url", "image_url": {"url": "http://x/a.png"}},
+        {"type": "image_url", "image_url": {"url": "https://x/a.png"}},
+        {"type": "video_url", "video_url": {"url": "https://x/a.mp4"}},
+        {"type": "audio_url", "audio_url": {"url": "http://x/a.wav"}},
+        {"type": "input_audio", "input_audio": {"url": "http://x/a.wav"}},
+        {"type": "image_url", "image_url": {"url": 5}},
+        {"type": "image_url", "image_url": {}},
+        {"type": "video_url", "video_url": "http://x/a.mp4"},
+    ):
+        r = await llm.client.post("/v1/chat/completions", json=_parts_body(part), headers=H)
+        assert r.status_code == 400, part
+    assert llm.state.bodies == []
+
+
+async def test_chat_allows_data_and_file_urls(llm):
+    up = await llm.client.post(
+        "/v1/files", files={"file": ("x", b"\x89PNG\r\n\x1a\n" + b"1" * 8, "image/png")},
+        headers=H,
+    )
+    fid = up.json()["id"]
+    for part in (
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+        {"type": "image_url", "image_url": {"url": f"file:{fid}"}},
+        {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,AAAA"}},
+        {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "wav"}},
+    ):
+        r = await llm.client.post("/v1/chat/completions", json=_parts_body(part), headers=H)
+        assert r.status_code == 200, part
