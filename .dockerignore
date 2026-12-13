@@ -1,0 +1,19 @@
+# Контекст сборки — корень репозитория; сюда не должны попадать секреты и тяжёлое.
+.env
+.env.*
+.git
+.gitignore
+.venv
+**/.venv
+.superpowers
+**/__pycache__
+**/*.pyc
+.pytest_cache
+**/.pytest_cache
+*.safetensors
+*.gguf
+*.bin
+*.pt
+*.pth
+docs/
+models/*/
