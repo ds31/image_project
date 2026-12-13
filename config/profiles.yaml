@@ -1,0 +1,26 @@
+# Профили железа: profiles.<hw>.<service> = {model (ключ models/manifest.yaml), gpu, resident}
+profiles:
+  dev:
+    llm:   {model: qwen3.5-4b,      gpu: 0, resident: false}
+    image: {model: flux2-klein-4b,  gpu: 0, resident: false}
+    tts:   {model: qwen3-tts-0.6b,  gpu: 0, resident: false}
+  small:
+    llm:   {model: qwen3.5-9b,      gpu: 0, resident: false}
+    image: {model: flux2-klein-4b,  gpu: 0, resident: false}
+    tts:   {model: qwen3-tts-1.7b,  gpu: 0, resident: false}
+    video: {model: wan2.2-ti2v-5b,  gpu: 0, resident: false}
+  standard:
+    llm:   {model: qwen3.8-27b-fp8, gpu: 0, resident: false}
+    image: {model: qwen-image,      gpu: 0, resident: false}
+    tts:   {model: qwen3-tts-1.7b,  gpu: 0, resident: false}
+    video: {model: wan2.2-ti2v-5b,  gpu: 0, resident: false}
+  big1:
+    llm:   {model: qwen3.8-27b-fp8, gpu: 0, resident: true}
+    image: {model: qwen-image,      gpu: 0, resident: false}
+    tts:   {model: qwen3-tts-1.7b,  gpu: 0, resident: true}
+    video: {model: wan2.2-i2v-a14b, gpu: 0, resident: false}
+  full:
+    llm:   {model: qwen3.8-27b-fp8, gpu: 0, resident: true}
+    tts:   {model: qwen3-tts-1.7b,  gpu: 0, resident: true}
+    image: {model: qwen-image,      gpu: 1, resident: false}
+    video: {model: wan2.2-i2v-a14b, gpu: 1, resident: false}

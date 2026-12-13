@@ -1,0 +1,45 @@
+[project]
+name = "tts-worker"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "genworker",
+    "torch>=2.9",
+    "torchaudio",
+    "transformers==4.57.3",  # qwen-tts does not work with transformers 5.x
+    "huggingface-hub>=0.34,<1.0",
+    "qwen-tts==0.1.1",  # Apache-2.0, official Qwen3-TTS inference package
+    "soundfile",
+    "numpy",
+    "pydantic>=2",
+    "uvicorn",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["tts_worker"]
+
+[tool.uv.sources]
+genworker = { path = "../../genworker", editable = true }
+torch = { index = "pytorch-cu130" }
+torchaudio = { index = "pytorch-cu130" }
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[dependency-groups]
+dev = ["pytest>=8", "jsonschema"]
+
+[tool.uv]
+# qwen-tts declares gradio, used only by its demo CLI which this worker never imports;
+# keep it out of the image. sox and onnxruntime ARE imported at package import time, so they stay.
+dependency-metadata = [
+    { name = "qwen-tts", version = "0.1.1", requires-dist = [
+        "transformers==4.57.3", "accelerate==1.12.0", "librosa", "torchaudio", "soundfile", "einops", "sox", "onnxruntime",
+    ] },
+]
