@@ -1,7 +1,7 @@
 """Offline e2e against the gateway. Runs inside the compose network (see compose.offline.yaml).
 
 E2E_FAKE=1 (set by compose.fake.yaml) means CPU fakes instead of real models:
-then only the shape of the results is checked (a PNG, a WAV), not their content.
+then only the shape of the results is checked (a PNG, a WAV, an mp4), not their content.
 """
 import io
 import os
@@ -18,11 +18,13 @@ ADMIN_KEY = os.environ["ADMIN_KEY"]
 FAKE = os.environ.get("E2E_FAKE") == "1"
 ENABLED = {s.strip() for s in os.environ.get("COMPOSE_PROFILES", "").split(",") if s.strip()}
 PHOTO = Path(__file__).parent / "assets" / "part.jpg"
-JOB_TIMEOUT_S = 300  # real models: several minutes at most
+# real models: image and speech take minutes, video up to 30 min; fakes answer at once
+JOB_TIMEOUT_S = 60 if FAKE else 1800
 
 APPS_BY_SERVICE = {
     "image": {"image/generate", "image/edit"},
     "tts": {"tts/speech"},
+    "video": {"video/image-to-video", "video/text-to-video"},
     "llm": set(),  # chat is not an app
 }
 
@@ -102,6 +104,19 @@ def test_tts_speech_ru(api):
     assert len(files) == 1
     data, rate = sf.read(io.BytesIO(api.get(files[0]["url"]).content))
     assert len(data) / rate > 0.5
+
+
+@needs("video")
+def test_video_image_to_video(api):
+    files = run_job(api, "video/image-to-video", {
+        "prompt": "Деталь медленно вращается", "duration_s": 2, "resolution": "480p",
+        "input_file_ids": [upload_photo(api)]})
+    assert len(files) == 1
+    assert files[0]["content_type"] == "video/mp4"
+    data = api.get(files[0]["url"]).content
+    assert data[4:8] == b"ftyp"
+    if not FAKE:
+        assert len(data) > 10_000
 
 
 def test_no_egress():

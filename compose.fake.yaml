@@ -1,4 +1,4 @@
-# Лёгкие заглушки вместо llm/image/tts: без GPU и весов, для проверки обвязки (E2E_FAKE=1).
+# Лёгкие заглушки вместо llm/image/video/tts: без GPU и весов, для проверки обвязки (E2E_FAKE=1).
 # Названия приложений и схемы параметров те же, что у настоящих воркеров.
 x-fake: &fake
   image: genstack/fake:dev
@@ -23,6 +23,12 @@ services:
   image:
     <<: *fake
     environment: !override {FAKE_SERVICE: image}
+    healthcheck:
+      interval: 2s
+      start_period: 1s
+  video:
+    <<: *fake
+    environment: !override {FAKE_SERVICE: video}
     healthcheck:
       interval: 2s
       start_period: 1s

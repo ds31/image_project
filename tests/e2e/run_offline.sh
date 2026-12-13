@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 export HW_PROFILE="${HW_PROFILE:-dev}"
-export COMPOSE_PROFILES="${COMPOSE_PROFILES-llm,image,tts}"
+export COMPOSE_PROFILES="${COMPOSE_PROFILES-llm,image,tts,video}"
 export ADMIN_KEY="${ADMIN_KEY:-$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')}"
 
 files=(-f compose.yaml -f compose.offline.yaml)
