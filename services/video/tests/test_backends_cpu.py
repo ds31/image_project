@@ -143,32 +143,77 @@ def test_write_mp4_h264_yuv420p(tmp_path):
     assert b"avc1" in data  # H.264
 
 
-def test_share_pipe_keeps_module_dtypes():
+def _tiny_from_pretrained(tmp_path):
+    """Tiny Wan components loaded the way the worker loads them: from_pretrained in bf16, so
+    the transformer keeps its _keep_in_fp32_modules in float32 (a mixed-dtype model)."""
     import torch
-    from diffusers import (AutoencoderKLWan, UniPCMultistepScheduler, WanImageToVideoPipeline,
-                           WanPipeline, WanTransformer3DModel)
+    from diffusers import AutoencoderKLWan, WanTransformer3DModel
+    from transformers import UMT5Config, UMT5EncoderModel
 
-    from video_worker.backends import _share_pipe
-
-    transformer = WanTransformer3DModel(
+    WanTransformer3DModel(
         patch_size=(1, 2, 2), num_attention_heads=2, attention_head_dim=12, in_channels=4,
         out_channels=4, text_dim=8, freq_dim=16, ffn_dim=32, num_layers=1,
         cross_attn_norm=True, qk_norm="rms_norm_across_heads", rope_max_seq_len=32,
-    ).to(torch.bfloat16)
-    vae = AutoencoderKLWan(base_dim=3, z_dim=4, dim_mult=[1, 1, 1, 1], num_res_blocks=1,
-                           temperal_downsample=[False, True, True])  # float32
-    from transformers import UMT5Config, UMT5EncoderModel
+    ).save_pretrained(tmp_path / "transformer")
+    UMT5EncoderModel(UMT5Config(
+        vocab_size=32, d_model=8, d_kv=4, d_ff=16, num_layers=1, num_heads=2,
+    )).save_pretrained(tmp_path / "text_encoder")
+    AutoencoderKLWan(base_dim=3, z_dim=4, dim_mult=[1, 1, 1, 1], num_res_blocks=1,
+                     temperal_downsample=[False, True, True]).save_pretrained(tmp_path / "vae")
+    transformer = WanTransformer3DModel.from_pretrained(
+        tmp_path / "transformer", torch_dtype=torch.bfloat16)
+    text_encoder = UMT5EncoderModel.from_pretrained(
+        tmp_path / "text_encoder", torch_dtype=torch.bfloat16)
+    vae = AutoencoderKLWan.from_pretrained(tmp_path / "vae", torch_dtype=torch.float32)
+    return transformer, text_encoder, vae
 
-    text_encoder = UMT5EncoderModel(UMT5Config(
-        vocab_size=32, d_model=8, d_kv=4, d_ff=16, num_layers=1, num_heads=2)).to(torch.bfloat16)
+
+def _snapshot(module):
+    return {n: (p.dtype, p.detach().clone()) for n, p in module.state_dict().items()}
+
+
+def test_ti2v_load_shares_modules_without_dtype_change(tmp_path, monkeypatch):
+    import diffusers
+    import torch
+    from diffusers import UniPCMultistepScheduler, WanPipeline
+
+    import video_worker.backends as be
+
+    transformer, text_encoder, vae = _tiny_from_pretrained(tmp_path)
+    mixed = {p.dtype for p in transformer.parameters()}
+    assert mixed == {torch.bfloat16, torch.float32}  # the fp32-kept modules are present
     t2v = WanPipeline(tokenizer=None, text_encoder=text_encoder, transformer=transformer,
                       vae=vae, scheduler=UniPCMultistepScheduler(), expand_timesteps=True)
-    i2v = _share_pipe(WanImageToVideoPipeline, t2v, torch.bfloat16)
-    assert i2v.transformer is t2v.transformer
-    assert t2v.transformer.dtype == torch.bfloat16
-    assert next(t2v.text_encoder.parameters()).dtype == torch.bfloat16
-    assert t2v.vae.dtype == torch.float32
-    assert i2v.config.expand_timesteps is True
+    before = {k: _snapshot(m) for k, m in
+              (("transformer", transformer), ("text_encoder", text_encoder), ("vae", vae))}
+
+    monkeypatch.setattr(diffusers.AutoencoderKLWan, "from_pretrained",
+                        classmethod(lambda cls, *a, **k: vae))
+    monkeypatch.setattr(diffusers.WanPipeline, "from_pretrained",
+                        classmethod(lambda cls, *a, **k: t2v))
+    placed = []
+    monkeypatch.setattr(be, "_place", lambda pipes, gb: placed.append(pipes) or pipes)
+
+    b = WanTI2VBackend(tmp_path)
+    b.load()
+
+    assert b.pipe_t2v is t2v and isinstance(b.pipe_i2v, diffusers.WanImageToVideoPipeline)
+    assert placed == [[t2v, b.pipe_i2v]]  # both pipelines placed, so both get offload hooks
+    for name in ("transformer", "text_encoder", "vae", "scheduler", "tokenizer"):
+        assert getattr(b.pipe_i2v, name) is getattr(t2v, name)
+    assert b.pipe_i2v.image_encoder is None and b.pipe_i2v.image_processor is None
+    assert b.pipe_i2v.config.expand_timesteps is True
+    assert b.pipe_i2v.config.boundary_ratio is None
+    for key, module in (("transformer", transformer), ("text_encoder", text_encoder),
+                        ("vae", vae)):
+        after = _snapshot(module)
+        assert after.keys() == before[key].keys()
+        for n, (dtype, value) in before[key].items():
+            assert after[n][0] == dtype, f"{key}.{n}: {dtype} -> {after[n][0]}"
+            assert torch.equal(after[n][1], value), f"{key}.{n} changed"
+    assert {p.dtype for p in transformer.parameters()} == mixed
+    assert all(p.dtype == torch.bfloat16 for p in text_encoder.parameters())
+    assert vae.dtype == torch.float32
 
 
 def test_input_photo_is_exif_transposed(tmp_path):

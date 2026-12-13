@@ -116,26 +116,20 @@ def _step_hooks(progress: Callable[[float], None], cancelled: Callable[[], bool]
     return on_step
 
 
-def _share_pipe(cls: Any, pipe: Any, dtype: Any) -> Any:
-    """cls.from_pipe(pipe) without changing the dtype of the shared modules.
+def _i2v_sharing(pipe: Any) -> Any:
+    """WanImageToVideoPipeline over the same modules as the text pipeline `pipe`.
 
-    diffusers 0.43 casts the new pipeline (and so the shared modules) to float32 unless told
-    otherwise; pass the working dtype and put back any module whose dtype still changed
-    (the VAE is kept in float32 on purpose).
+    Built directly, not with from_pipe: diffusers 0.43 from_pipe casts the new pipeline (and so
+    the shared modules) to one dtype, which would move the transformer's fp32-kept modules
+    and the float32 VAE. Wan 2.2 needs no CLIP image encoder.
     """
-    import torch
+    from diffusers import WanImageToVideoPipeline
 
-    def dtype_of(m: Any) -> Any:
-        return next(m.parameters()).dtype
-
-    before = {k: dtype_of(v) for k, v in pipe.components.items()
-              if isinstance(v, torch.nn.Module) and next(v.parameters(), None) is not None}
-    new = cls.from_pipe(pipe, torch_dtype=dtype)
-    for k, d in before.items():
-        m = pipe.components[k]
-        if dtype_of(m) != d:
-            m.to(dtype=d)
-    return new
+    return WanImageToVideoPipeline(
+        **pipe.components, image_encoder=None, image_processor=None,
+        boundary_ratio=pipe.config.boundary_ratio,
+        expand_timesteps=pipe.config.expand_timesteps,
+    )
 
 
 def _open_image(path: Path) -> Any:
@@ -231,7 +225,7 @@ class _BaseBackend:
 
 class WanTI2VBackend(_BaseBackend):
     """Wan2.2-TI2V-5B: one set of components, WanPipeline for text and
-    WanImageToVideoPipeline (from_pipe) for a photo."""
+    WanImageToVideoPipeline over the same modules for a photo."""
 
     family = "ti2v"
     DEFAULT_STEPS = 50
@@ -245,7 +239,7 @@ class WanTI2VBackend(_BaseBackend):
 
     def load(self) -> None:
         import torch
-        from diffusers import AutoencoderKLWan, WanImageToVideoPipeline, WanPipeline
+        from diffusers import AutoencoderKLWan, WanPipeline
 
         vae = AutoencoderKLWan.from_pretrained(
             str(self.model_dir), subfolder="vae", torch_dtype=torch.float32, local_files_only=True
@@ -255,7 +249,7 @@ class WanTI2VBackend(_BaseBackend):
         )
         # same modules, no second copy of the weights; built before placement so both
         # pipelines get offload hooks
-        i2v = _share_pipe(WanImageToVideoPipeline, pipe, torch.bfloat16)
+        i2v = _i2v_sharing(pipe)
         self.pipe_t2v, self.pipe_i2v = _place([pipe, i2v], LOAD_GB["wan2.2-ti2v-5b"])
         self.loaded = True
 
