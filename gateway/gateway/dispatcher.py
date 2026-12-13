@@ -47,6 +47,8 @@ class Dispatcher:
         self._tasks: dict[str, asyncio.Task] = {}
         self._on_worker: set[str] = set()  # jobs past the arbiter, owned by a worker
         self._cancelling: set[str] = set()  # user asked to cancel
+        # service → ids of runs we gave up on while the worker was unreachable
+        self._orphans: dict[str, set[str]] = {}
 
     def submit(self, job: Job) -> None:
         log_event("job_submitted", job_id=job.id, app=job.app, key_id=job.key_id,
@@ -149,6 +151,7 @@ class Dispatcher:
         url = self.registry.urls[job.service]
         body = await self.run_request(job)
         while True:
+            await self._cancel_orphans(job.service)
             r = await self.http.post(f"{url}/run", json=body)
             if r.status_code != 409:
                 break
@@ -158,11 +161,14 @@ class Dispatcher:
             await asyncio.sleep(self.poll_s)
         if r.status_code >= 400:
             raise WorkerRejected(f"worker answered {r.status_code}: {r.text[:500]}")
-        if job.id in self._cancelling:  # cancel came while /run was in flight
-            await self._cancel_on_worker(job)
+        acked = False  # the worker confirmed our cancel (2xx/404)
         progress = 0.0
         last_ok = time.monotonic()
         while True:
+            if job.id in self._cancelling and not acked:
+                # Also covers a cancel that came while /run was in flight or the
+                # worker was unreachable: re-sent until the worker confirms.
+                acked = await self._cancel_on_worker(job)
             await asyncio.sleep(self.poll_s)
             try:
                 r = await self.http.get(f"{url}/run/{job.id}")
@@ -173,6 +179,13 @@ class Dispatcher:
                 # Network blip or worker busy restarting: keep the job (and the GPU)
                 # until the worker has been silent for the whole grace window.
                 if time.monotonic() - last_ok >= self.poll_grace_s:
+                    if not acked:
+                        # The run may still be alive: cancel it when the worker is back.
+                        self._orphans.setdefault(job.service, set()).add(job.id)
+                        log_event("job_orphaned", job_id=job.id, app=job.app,
+                                  key_id=job.key_id)
+                    if job.id in self._cancelling:
+                        return {"status": "cancelled"}
                     raise WorkerUnreachable("the worker stopped answering")
                 continue
             last_ok = time.monotonic()
@@ -206,8 +219,21 @@ class Dispatcher:
             await self.store.update(job.id, status="cancelled", finished_at=now)
             self._log_end(job, "cancelled")
 
-    async def _cancel_on_worker(self, job: Job) -> None:
+    async def _cancel_on_worker(self, job: Job) -> bool:
+        """Ask the worker to stop; True once it answered 2xx or 404."""
+        return await self._post_cancel(job.service, job.id)
+
+    async def _post_cancel(self, service: str, job_id: str) -> bool:
         try:
-            await self.http.post(f"{self.registry.urls[job.service]}/run/{job.id}/cancel")
+            r = await self.http.post(f"{self.registry.urls[service]}/run/{job_id}/cancel")
         except httpx.HTTPError:
-            pass  # unreachable worker: the poll loop will fail the job
+            return False  # unreachable worker: retried by the poll loop / orphan sweep
+        return r.status_code < 300 or r.status_code == 404
+
+    async def _cancel_orphans(self, service: str) -> None:
+        """Stop runs abandoned during an outage before the service takes new work."""
+        orphans = self._orphans.get(service)
+        for job_id in list(orphans or ()):
+            if await self._post_cancel(service, job_id):
+                orphans.discard(job_id)
+                log_event("orphan_cancelled", job_id=job_id)
