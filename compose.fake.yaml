@@ -1,0 +1,37 @@
+# Лёгкие заглушки вместо llm/image/tts: без GPU и весов, для проверки обвязки (E2E_FAKE=1).
+# Названия приложений и схемы параметров те же, что у настоящих воркеров.
+x-fake: &fake
+  image: genstack/fake:dev
+  build: !override {context: ., dockerfile: services/fake/Dockerfile}
+  entrypoint: []
+  deploy: !reset null
+  ipc: !reset null
+  volumes: !override
+    - genstack-data:/data
+    - ./config:/config:ro
+
+services:
+  llm:
+    <<: *fake
+    command: ["python", "/app/services/fake/fake_llm.py"]
+    environment: !override {}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 2s
+      retries: 60
+      start_period: 1s
+  image:
+    <<: *fake
+    environment: !override {FAKE_SERVICE: image}
+    healthcheck:
+      interval: 2s
+      start_period: 1s
+  tts:
+    <<: *fake
+    environment: !override {FAKE_SERVICE: tts}
+    healthcheck:
+      interval: 2s
+      start_period: 1s
+  e2e:
+    environment:
+      E2E_FAKE: "1"

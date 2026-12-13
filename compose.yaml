@@ -1,0 +1,94 @@
+# Сервисы включаются через COMPOSE_PROFILES (llm, image, tts); шлюз работает всегда.
+name: genstack
+
+x-worker: &worker
+  restart: unless-stopped
+  networks: [internal]
+  volumes:
+    - ${MODELS_DIR:?задайте MODELS_DIR в .env}:/models:ro
+    - genstack-data:/data
+    - ./config:/config:ro
+  environment: &worker-env
+    HW_PROFILE: ${HW_PROFILE:?задайте HW_PROFILE в .env}
+  deploy:
+    resources:
+      reservations:
+        devices: [{driver: nvidia, count: all, capabilities: [gpu]}]
+
+services:
+  gateway:
+    build: {context: ., dockerfile: gateway/Dockerfile}
+    image: genstack/gateway:dev
+    restart: unless-stopped
+    networks: [internal, public]
+    ports: ["${BIND_ADDR:-127.0.0.1}:${PORT:-8080}:8080"]
+    volumes:
+      - genstack-data:/data
+      - ./config:/config:ro
+    environment:
+      HW_PROFILE: ${HW_PROFILE:?задайте HW_PROFILE в .env}
+      COMPOSE_PROFILES: ${COMPOSE_PROFILES:-}
+      ADMIN_KEY: ${ADMIN_KEY:?задайте ADMIN_KEY в .env (не короче 32 символов)}
+      RETENTION_HOURS: ${RETENTION_HOURS:-24}
+    # required: false: сервис выключенного профиля не мешает запуску шлюза
+    depends_on:
+      llm: {condition: service_healthy, required: false}
+      image: {condition: service_healthy, required: false}
+      tts: {condition: service_healthy, required: false}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 10s
+
+  llm:
+    profiles: [llm]
+    build: {context: ., dockerfile: services/llm/Dockerfile}
+    image: genstack/llm:dev
+    restart: unless-stopped
+    networks: [internal]
+    volumes:
+      - ${MODELS_DIR:?задайте MODELS_DIR в .env}:/models:ro
+      - ./config/profiles.yaml:/config/profiles.yaml:ro
+      - ./models/manifest.yaml:/config/manifest.yaml:ro
+    environment:
+      HW_PROFILE: ${HW_PROFILE:?задайте HW_PROFILE в .env}
+      MANIFEST_PATH: /config/manifest.yaml
+    ipc: host
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, count: all, capabilities: [gpu]}]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 90
+      start_period: 120s
+
+  image:
+    <<: *worker
+    profiles: [image]
+    build: {context: ., dockerfile: services/image/Dockerfile}
+    image: genstack/image:dev
+    healthcheck: &worker-health
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+      start_period: 30s
+
+  tts:
+    <<: *worker
+    profiles: [tts]
+    build: {context: ., dockerfile: services/tts/Dockerfile}
+    image: genstack/tts:dev
+    healthcheck: *worker-health
+
+networks:
+  internal: {internal: true}
+  public: {}
+
+volumes:
+  genstack-data:

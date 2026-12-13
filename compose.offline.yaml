@@ -1,0 +1,17 @@
+# Проверка без интернета: обе сети внутренние, выхода наружу нет; тесты идут из контейнера e2e.
+services:
+  gateway:
+    ports: !reset []
+  e2e:
+    build: {context: ., dockerfile: tests/e2e/Dockerfile}
+    image: genstack/e2e:dev
+    networks: [internal]
+    depends_on:
+      gateway: {condition: service_healthy}
+    environment:
+      ADMIN_KEY: ${ADMIN_KEY:?}
+      COMPOSE_PROFILES: ${COMPOSE_PROFILES:-}
+      GATEWAY_URL: http://gateway:8080
+
+networks:
+  public: {internal: true}
