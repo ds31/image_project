@@ -9,8 +9,11 @@ from typing import Any, Literal
 from genworker.backend import OutputFile
 from pydantic import BaseModel, Field
 
-# size_gb of the manifest entries (models/manifest.yaml); used only for the offload decision.
-SIZE_GB = {"wan2.2-ti2v-5b": 34.2, "wan2.2-i2v-a14b": 126.2, "wan2.2-t2v-a14b": 126.2}
+# Approximate GPU footprint of one loaded pipeline in bf16 (the on-disk size_gb in
+# models/manifest.yaml is fp32 and about twice as large). Used only for the offload decision.
+# ESTIMATES: to be measured on hardware in stage 2.
+LOAD_GB = {"wan2.2-ti2v-5b": 17.0, "wan2.2-i2v-a14b": 70.0, "wan2.2-t2v-a14b": 70.0}
+MAX_ASPECT = 4.0
 OFFLOAD_MARGIN = 1.2
 FPS = {"ti2v": 24, "a14b": 16}
 _SIZES = {
@@ -22,7 +25,7 @@ _SIZES = {
 
 
 class _VideoParams(BaseModel):
-    prompt: str
+    prompt: str = Field(min_length=1, max_length=2000)
     duration_s: float = Field(5.0, ge=1, le=10)
     resolution: Literal["480p", "720p"] = "720p"
     steps: int | None = Field(None, ge=1, le=100)
@@ -75,13 +78,24 @@ def _free_vram_gb() -> float:
     return torch.cuda.mem_get_info()[0] / 1024**3
 
 
-def _place(pipe: Any, size_gb: float) -> Any:
-    """Whole pipeline on the GPU if it fits with margin, otherwise model CPU offload."""
-    if _free_vram_gb() < size_gb * OFFLOAD_MARGIN:
-        pipe.enable_model_cpu_offload()
-    else:
-        pipe.to("cuda")
-    return pipe
+def _needs_offload(load_gb: float, free_gb: float) -> bool:
+    return free_gb < load_gb * OFFLOAD_MARGIN
+
+
+def _place(pipes: Any, load_gb: float) -> Any:
+    """Whole pipeline(s) on the GPU if they fit with margin, otherwise model CPU offload.
+
+    `pipes` may be one pipeline or several that share modules; every one gets offload hooks so
+    that each frees the GPU after its own run.
+    """
+    group = pipes if isinstance(pipes, (list, tuple)) else [pipes]
+    offload = _needs_offload(load_gb, _free_vram_gb())
+    for pipe in group:
+        if offload:
+            pipe.enable_model_cpu_offload()
+        else:
+            pipe.to("cuda")
+    return pipes
 
 
 def _release() -> None:
@@ -102,11 +116,41 @@ def _step_hooks(progress: Callable[[float], None], cancelled: Callable[[], bool]
     return on_step
 
 
+def _share_pipe(cls: Any, pipe: Any, dtype: Any) -> Any:
+    """cls.from_pipe(pipe) without changing the dtype of the shared modules.
+
+    diffusers 0.43 casts the new pipeline (and so the shared modules) to float32 unless told
+    otherwise; pass the working dtype and put back any module whose dtype still changed
+    (the VAE is kept in float32 on purpose).
+    """
+    import torch
+
+    def dtype_of(m: Any) -> Any:
+        return next(m.parameters()).dtype
+
+    before = {k: dtype_of(v) for k, v in pipe.components.items()
+              if isinstance(v, torch.nn.Module) and next(v.parameters(), None) is not None}
+    new = cls.from_pipe(pipe, torch_dtype=dtype)
+    for k, d in before.items():
+        m = pipe.components[k]
+        if dtype_of(m) != d:
+            m.to(dtype=d)
+    return new
+
+
 def _open_image(path: Path) -> Any:
     from PIL import Image
 
+    from PIL import ImageOps
+
     with Image.open(path) as im:
-        return im.convert("RGB")
+        # phone photos carry the rotation in EXIF; orientation and crop must see the upright image
+        return ImageOps.exif_transpose(im).convert("RGB")
+
+
+def _check_aspect(im: Any) -> None:
+    if max(im.width, im.height) > MAX_ASPECT * min(im.width, im.height):
+        raise ValueError("input image aspect ratio is above 4:1")
 
 
 def _fit_cover(im: Any, width: int, height: int) -> Any:
@@ -152,6 +196,7 @@ class _BaseBackend:
         portrait = False
         if app == I2V_APP:
             image = _open_image(inputs[0])
+            _check_aspect(image)
             portrait = image.height > image.width
         width, height = frame_size(params.resolution, self.family, portrait)
         steps, guidance, guidance_2 = self._defaults(app)
@@ -208,9 +253,10 @@ class WanTI2VBackend(_BaseBackend):
         pipe = WanPipeline.from_pretrained(
             str(self.model_dir), vae=vae, torch_dtype=torch.bfloat16, local_files_only=True
         )
-        self.pipe_t2v = _place(pipe, SIZE_GB["wan2.2-ti2v-5b"])
-        # same modules (and offload hooks), no second copy of the weights
-        self.pipe_i2v = WanImageToVideoPipeline.from_pipe(self.pipe_t2v)
+        # same modules, no second copy of the weights; built before placement so both
+        # pipelines get offload hooks
+        i2v = _share_pipe(WanImageToVideoPipeline, pipe, torch.bfloat16)
+        self.pipe_t2v, self.pipe_i2v = _place([pipe, i2v], LOAD_GB["wan2.2-ti2v-5b"])
         self.loaded = True
 
     def unload(self) -> None:
@@ -264,11 +310,12 @@ class WanA14BBackend(_BaseBackend):
         pipe = Pipe.from_pretrained(
             str(path), vae=vae, torch_dtype=torch.bfloat16, local_files_only=True
         )
-        self.pipe = _place(pipe, SIZE_GB[key])
+        self.pipe = _place(pipe, LOAD_GB[key])
         self.kind = kind
 
     def load(self) -> None:
-        self._load_kind("i2v")
+        # lazy: _pipe_for loads the pipeline the app needs, so a cold text-to-video job
+        # never reads the I2V weights first
         self.loaded = True
 
     def unload(self) -> None:
