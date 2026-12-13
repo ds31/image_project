@@ -88,13 +88,22 @@ class Dispatcher:
                   duration_ms=round((time.time() - job.created_at) * 1000))
 
     async def recover(self) -> None:
-        """On start: jobs that were running are lost, queued ones are resubmitted."""
+        """On start: jobs that were running are lost, queued ones are resubmitted.
+
+        A lost job may still be running on its worker: it becomes an orphan and is
+        cancelled now, or, if the worker does not answer, before the service is next
+        used or unloaded.
+        """
         for job in await self.store.list_by_status("running"):
             await self.store.update(
                 job.id, status="failed", error_type="GatewayRestart",
                 error="gateway restarted while the job was running",
                 finished_at=time.time(),
             )
+            if job.service in self.registry.urls:
+                self._orphans.setdefault(job.service, set()).add(job.id)
+        for service in list(self._orphans):
+            await self.cancel_orphans(service)
         for job in await self.store.list_by_status("queued"):
             self.submit(job)
 
@@ -151,7 +160,7 @@ class Dispatcher:
         url = self.registry.urls[job.service]
         body = await self.run_request(job)
         while True:
-            await self._cancel_orphans(job.service)
+            await self.cancel_orphans(job.service)
             r = await self.http.post(f"{url}/run", json=body)
             if r.status_code != 409:
                 break
@@ -230,8 +239,9 @@ class Dispatcher:
             return False  # unreachable worker: retried by the poll loop / orphan sweep
         return r.status_code < 300 or r.status_code == 404
 
-    async def _cancel_orphans(self, service: str) -> None:
-        """Stop runs abandoned during an outage before the service takes new work."""
+    async def cancel_orphans(self, service: str) -> None:
+        """Stop runs we gave up on (outage, gateway restart) before the service takes
+        new work or is unloaded. Unconfirmed cancels stay for the next call."""
         orphans = self._orphans.get(service)
         for job_id in list(orphans or ()):
             if await self._post_cancel(service, job_id):

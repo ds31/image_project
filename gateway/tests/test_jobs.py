@@ -189,7 +189,7 @@ async def test_invalid_params_422_worker_not_called(gateway):
     assert g.workers["image"].runs() == 0
 
 
-async def test_edit_rejects_non_image_input_422(gateway):
+async def test_edit_rejects_wrong_inputs_400(gateway):
     backend = FakeBackend(service="image")
     backend.apps["image/edit"] = EditParams
     g = await gateway({"image": backend})
@@ -202,9 +202,9 @@ async def test_edit_rejects_non_image_input_422(gateway):
         )
 
     r = await edit([txt])
-    assert r.status_code == 422 and "image/png" in r.json()["detail"]
-    assert (await edit([])).status_code == 422
-    assert (await edit(pngs)).status_code == 422  # 4 > 3
+    assert r.status_code == 400 and "image/png" in r.json()["detail"]
+    assert (await edit([])).status_code == 400
+    assert (await edit(pngs)).status_code == 400  # 4 > 3
     assert (await edit(["f_0000000000000000"])).status_code == 404
     assert g.workers["image"].runs() == 0
 
@@ -431,3 +431,24 @@ async def test_text_to_video_rejects_inputs(gateway):
     r = await g.client.post("/v1/video/text-to-video/jobs", headers=H,
                             json={"text": "hi", "input_file_ids": ["f_x"]})
     assert r.status_code == 400, r.text
+
+
+async def test_image_to_video_needs_exactly_one_image_400(gateway):
+    backend = FakeBackend(service="video")
+    backend.apps = {"video/image-to-video": EchoParams}
+    g = await gateway({"video": backend})
+    txt = await upload(g.client, b"not an image", "text/plain")
+    pngs = [await upload(g.client, PNG, "image/png") for _ in range(2)]
+
+    async def i2v(ids):
+        return await g.client.post("/v1/video/image-to-video/jobs", headers=H,
+                                   json={"text": "x", "input_file_ids": ids})
+
+    for ids in ([], pngs, [txt]):
+        r = await i2v(ids)
+        assert r.status_code == 400, (ids, r.text)
+    assert g.workers["video"].runs() == 0
+    r = await i2v(pngs[:1])
+    assert r.status_code == 202
+    await wait_status(g.client, r.json()["job_id"], {"done"})
+    assert g.workers["video"].runs() == 1

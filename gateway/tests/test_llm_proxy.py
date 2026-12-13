@@ -201,3 +201,44 @@ async def test_chat_allows_data_and_file_urls(llm):
     ):
         r = await llm.client.post("/v1/chat/completions", json=_parts_body(part), headers=H)
         assert r.status_code == 200, part
+
+
+async def test_chat_rejects_remote_urls_by_key_not_type(llm):
+    # vLLM reads these keys whatever the part's type is (or with no type at all)
+    for part in (
+        {"image_url": "http://x/a.png"},
+        {"image_url": {"url": "https://x/a.png"}},
+        {"video_url": {"url": "https://x/a.mp4"}},
+        {"audio_url": "http://x/a.wav"},
+        {"input_audio": {"url": "http://x/a.wav"}},
+        {"input_audio": {"data": "https://x/a.wav", "format": "wav"}},
+        {"type": "input_image", "image_url": "https://x/a.png"},
+        {"type": "input_image", "input_image": "https://x/a.png"},
+        {"type": "text", "text": "hi", "image_url": "http://x/a.png"},
+        {"type": "image_url", "image_url": {"url": "data:,x"}, "video_url": "http://x/a.mp4"},
+        {"type": "image_url", "image_url": "ftp://x/a.png"},
+        {"image_url": None},
+        {"input_audio": {"format": "wav"}},
+    ):
+        r = await llm.client.post("/v1/chat/completions", json=_parts_body(part), headers=H)
+        assert r.status_code == 400, part
+    assert llm.state.bodies == []
+
+
+async def test_chat_inlines_file_refs_in_string_and_typeless_parts(llm):
+    import base64
+
+    png = b"\x89PNG\r\n\x1a\n" + b"2" * 8
+    up = await llm.client.post("/v1/files", files={"file": ("x", png, "image/png")}, headers=H)
+    fid = up.json()["id"]
+    want = "data:image/png;base64," + base64.b64encode(png).decode()
+    for part, get in (
+        ({"type": "input_image", "image_url": f"file:{fid}"}, lambda p: p["image_url"]),
+        ({"image_url": {"url": f"file:{fid}"}}, lambda p: p["image_url"]["url"]),
+        ({"image_url": "data:image/png;base64,AAAA"}, None),
+    ):
+        r = await llm.client.post("/v1/chat/completions", json=_parts_body(part), headers=H)
+        assert r.status_code == 200, part
+        sent = llm.state.bodies[-1]["messages"][0]["content"][0]
+        if get is not None:
+            assert get(sent) == want

@@ -28,8 +28,11 @@ OVERHEAD = 64 * 1024  # multipart framing allowance over the file cap
 WORKER_TIMEOUT_S = 30.0
 
 IMAGE_TYPES = ("image/jpeg", "image/png", "image/webp")
-# app → (min files, max files, allowed content types)
-INPUT_RULES = {"image/edit": (1, 3, IMAGE_TYPES)}
+# app → (min files, max files, allowed content types); a violation is a 400
+INPUT_RULES = {
+    "image/edit": (1, 3, IMAGE_TYPES),
+    "video/image-to-video": (1, 1, IMAGE_TYPES),
+}
 # Apps that take no user input files (tts/speech clones only from a saved voice).
 NO_INPUT_APPS = ("tts/speech", "image/generate", "video/text-to-video")
 
@@ -92,13 +95,18 @@ def create_app(
                 settings, ctl, timeout_s=apps_timeout_s, interval_s=apps_interval_s
             )
             app.state.registry = registry
-            app.state.arbiter = GpuArbiter(registry.services, ctl)
+            app.state.arbiter = GpuArbiter(
+                registry.services, ctl, unload_wait_s=settings.poll_grace_s, retry_s=poll_s
+            )
             await app.state.arbiter.start()
             dispatcher = Dispatcher(
                 app.state.jobs, app.state.files, registry, app.state.arbiter, http,
                 poll_s=poll_s, voices=app.state.voices,
                 poll_grace_s=settings.poll_grace_s,
             )
+            # the dispatcher knows which runs it abandoned; the arbiter stops them
+            # before it unloads their service to make room on the card
+            app.state.arbiter.before_unload = dispatcher.cancel_orphans
             app.state.dispatcher = dispatcher
             stack.push_async_callback(dispatcher.close)
             await dispatcher.recover()
@@ -229,10 +237,10 @@ def create_app(
         if rule is not None:
             lo, hi, types = rule
             if not lo <= len(recs) <= hi:
-                raise HTTPException(422, f"{app_name} needs {lo} to {hi} input files")
+                raise HTTPException(400, f"{app_name} needs {lo} to {hi} input files")
             if any(r.content_type not in types for r in recs):
                 raise HTTPException(
-                    422, f"input files must be one of: {', '.join(types)}"
+                    400, f"input files must be one of: {', '.join(types)}"
                 )
 
         job = await app.state.jobs.create(key_id, app_name, body, file_ids, service=service)
