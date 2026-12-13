@@ -122,6 +122,11 @@ models:
     service: video
     size_gb: 126.2
     files: *id001
+  wan2.2-a14b:
+    service: video
+    components:
+    - wan2.2-i2v-a14b
+    - wan2.2-t2v-a14b
   qwen-image:
     service: image
     components:
